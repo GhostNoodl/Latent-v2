@@ -426,6 +426,7 @@ export interface LatentAPI {
   getShotBoard(): Promise<import('./shot-board').ShotBoard>;
   saveShotBoard(value: import('./shot-board').ShotBoard): Promise<void>;
   getVideoPlaybackFixture(): Promise<VideoHistoryRecord>;
+  trashVideo(id: string): Promise<void>;
   getVideoHistory(): Promise<{ records: VideoHistoryRecord[]; warnings: string[] }>;
   restoreVideoParameters(id: string): Promise<VideoDraft>;
   setupVideoAssets(profile: VideoDraft['profile']): Promise<VideoAssetBundle>;
@@ -519,6 +520,8 @@ export interface LatentAPI {
   importDroppedImage(bytes: Uint8Array, name: string): Promise<SourceImageAsset>;
   importLiveSketch(bytes: Uint8Array): Promise<SourceImageAsset>;
   discardLiveSketches(ids: string[]): Promise<number>;
+  keepSource(id: string): Promise<SourceImageAsset>;
+  forgetSources(ids: string[] | null): Promise<number>;
   saveSourceMask(sourceId: string, pngBytes: Uint8Array, options?: SourceMaskSaveOptions): Promise<SourceMaskAsset>;
   assistantSuggest(request: AssistantRequest): Promise<AssistantReply>;
   assistantCancel(): Promise<void>;

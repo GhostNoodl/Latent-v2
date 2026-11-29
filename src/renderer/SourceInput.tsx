@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, LoaderCircle, Paintbrush, Plus, X } from 'lucide-react';
 import type { AppSnapshot, GenerationDraft, GenerationRecord } from '../shared/types';
-import type { SourceImageAsset, SourceMaskAsset } from '../shared/source-types';
+import { savedSources, type SourceImageAsset, type SourceMaskAsset } from '../shared/source-types';
 import { Field, type RunAction } from './ui';
 import { droppedImage, imageDropProps, sourceFromDrop } from './image-drag';
 import { MaskEditor } from './MaskEditor';
@@ -22,6 +22,7 @@ export function SourceInput({ snapshot, draft, onChange, selected, run }: Source
   const [imageFailed, setImageFailed] = useState(false);
   const [previewAttempt, setPreviewAttempt] = useState(0);
   const [dropOver, setDropOver] = useState(false);
+  const [confirmClear, setConfirmClear] = useState(false);
   const flyout = useRef<HTMLDetailsElement>(null);
   const [editor, setEditor] = useState<{ source: SourceImageAsset; mask?: SourceMaskAsset }>();
   const current = useRef(draft);
@@ -41,6 +42,7 @@ export function SourceInput({ snapshot, draft, onChange, selected, run }: Source
   const sources = snapshot.sourceImages.sources;
   const input = draft.imageInput;
   const source = sources.find(item => item.id === input?.sourceId);
+  const saved = savedSources(sources, input?.sourceId);
   const sourceChanged = Boolean(source && input && source.normalized.sha256 !== input.sourceSha256);
   const masks = source
     ? snapshot.sourceImages.masks
@@ -80,12 +82,13 @@ export function SourceInput({ snapshot, draft, onChange, selected, run }: Source
     try {
       await run('source-import', async () => {
         try {
-          const result = load
+          const imported = load
             ? await load()
             : useSelected
               ? await window.latent.useOutputAsSource(selected!.id)
               : await window.latent.importSourceImage();
-          // Keep the imported file in saved sources, but never attach it over a later edit or restore.
+          // Keep the picked image in saved sources, but never attach it over a later edit or restore.
+          const result = imported && (await window.latent.keepSource(imported.id));
           if (result && ownsDraft()) chooseSource(result);
         } catch (reason) {
           if (ownsDraft()) setError(reason instanceof Error ? reason.message : String(reason));
@@ -177,25 +180,63 @@ export function SourceInput({ snapshot, draft, onChange, selected, run }: Source
             Use preview
           </button>
         </div>
-        {sources.length > 0 && (
+        {saved.length > 0 && (
           <div>
-            <label>Saved sources</label>
-            <div className="source-thumbnail-list">
-              {sources.map(item => (
+            <div className="source-saved-heading">
+              <label>Saved sources · {saved.length}</label>
+              {confirmClear ? (
+                <span className="source-saved-confirm">
+                  <button
+                    type="button"
+                    className="text-button"
+                    onClick={() => {
+                      setConfirmClear(false);
+                      void run('forget-sources', () => window.latent.forgetSources(null));
+                    }}
+                  >
+                    Clear list
+                  </button>
+                  <button type="button" className="text-button" onClick={() => setConfirmClear(false)}>
+                    Cancel
+                  </button>
+                </span>
+              ) : (
                 <button
                   type="button"
-                  key={item.id}
-                  disabled={busy}
-                  aria-pressed={input?.sourceId === item.id}
-                  onClick={() => chooseSource(item)}
-                  title={`${item.name} · ${item.normalized.width} × ${item.normalized.height}`}
+                  className="text-button"
+                  title="Empties this list. Your images stay in the Library."
+                  onClick={() => setConfirmClear(true)}
                 >
-                  <img loading="lazy" src={`latent-asset://source/${item.id}`} alt={item.name} />
-                  <span>{item.name}</span>
-                  <small>
-                    {item.normalized.width} × {item.normalized.height}
-                  </small>
+                  Clear
                 </button>
+              )}
+            </div>
+            <div className="source-thumbnail-list">
+              {saved.map(item => (
+                <div className="source-thumbnail" key={item.id}>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-pressed={input?.sourceId === item.id}
+                    onClick={() => chooseSource(item)}
+                    title={`${item.name} · ${item.normalized.width} × ${item.normalized.height}`}
+                  >
+                    <img loading="lazy" src={`latent-asset://source/${item.id}`} alt={item.name} />
+                    <span>{item.name}</span>
+                    <small>
+                      {item.normalized.width} × {item.normalized.height}
+                    </small>
+                  </button>
+                  <button
+                    type="button"
+                    className="source-thumbnail-remove"
+                    aria-label={`Remove ${item.name} from the list`}
+                    title="Remove from list"
+                    onClick={() => void run('forget-sources', () => window.latent.forgetSources([item.id]))}
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
               ))}
             </div>
           </div>

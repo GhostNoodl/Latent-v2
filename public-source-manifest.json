@@ -1160,6 +1160,10 @@
       "to": "tests/missing-outputs.test.ts"
     },
     {
+      "from": "tests/source-saved-list.test.ts",
+      "to": "tests/source-saved-list.test.ts"
+    },
+    {
       "from": "src/shared/civitai-discovery.ts",
       "to": "src/shared/civitai-discovery.ts"
     },

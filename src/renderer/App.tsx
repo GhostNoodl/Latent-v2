@@ -1,4 +1,5 @@
 import { LivePaint } from './LivePaint';
+import { savedSources } from '../shared/source-types';
 import { PausedCard, PauseSetup } from './PauseTweak';
 import { finishDraft, splitBlockedReason } from '../shared/split-sampling';
 import { carriesImage, droppedImage, type DroppedImage } from './image-drag';
@@ -1700,12 +1701,15 @@ export default function App() {
                           family={draft.family}
                           value={draft.ipAdapter?.settings}
                           frozen={Boolean(draft.ipAdapter?.frozen)}
-                          sources={snapshot.sourceImages.sources}
+                          sources={savedSources(snapshot.sourceImages.sources, draft.ipAdapter?.settings.sourceId)}
                           status={snapshot.ipAdapter}
                           engineStopped={snapshot.backend.state === 'stopped' && activeJobs.length === 0}
                           disabledReason={ipAdapterDisabledReason}
                           onChange={settings => changeDraft({ ipAdapter: settings ? { settings } : undefined })}
-                          onImportSource={() => window.latent.importSourceImage()}
+                          onImportSource={async () => {
+                            const source = await window.latent.importSourceImage();
+                            return source && window.latent.keepSource(source.id);
+                          }}
                           onStage={() => window.latent.stageIPAdapter(snapshot.ipAdapter.state === 'error')}
                           onActivate={() => window.latent.activateIPAdapter()}
                           onCancelSetup={() => window.latent.cancelIPAdapterSetup()}

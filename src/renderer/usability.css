@@ -148,30 +148,65 @@
   min-width: 0;
   flex: 1;
 }
-.source-thumbnail-list {
+.source-saved-heading {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  overflow: auto;
-  padding: 8px 0;
 }
-.source-thumbnail-list button {
-  flex: 0 0 92px;
+.source-saved-confirm {
+  display: flex;
+  gap: 6px;
+}
+/* Newest first, two rows tall, the rest scrolls inside. */
+.source-thumbnail-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+  max-height: 232px;
+  overflow-y: auto;
+  padding: 8px 2px 8px 0;
+}
+.source-thumbnail {
+  position: relative;
+  min-width: 0;
+}
+.source-thumbnail > button:first-child {
+  width: 100%;
   display: flex;
   flex-direction: column;
   padding: 5px;
   gap: 4px;
 }
-.source-thumbnail-list img {
-  width: 80px;
+.source-thumbnail img {
+  width: 100%;
   height: 65px;
   object-fit: cover;
   border-radius: 5px;
 }
-.source-thumbnail-list span {
-  max-width: 80px;
+.source-thumbnail span {
+  max-width: 100%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+.source-thumbnail-remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  opacity: 0;
+  background: rgb(0 0 0 / 0.65);
+}
+.source-thumbnail:hover .source-thumbnail-remove,
+.source-thumbnail-remove:focus-visible {
+  opacity: 1;
 }
 .queue-panel {
   width: min(470px, calc(100vw - 30px));

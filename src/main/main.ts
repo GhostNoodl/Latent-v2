@@ -717,6 +717,16 @@ async function initialize() {
   });
   for (const key of OLD_CONVERSATION_KEYS) store.takeState(key);
   sources = new SourceImageService(paths, store);
+  // A minute after start, while nothing is rendering, drop spare copies of gallery images nobody kept.
+  setTimeout(() => {
+    if (closing || closed || renderActive()) return;
+    void sources
+      .trimCopies()
+      .then(count => {
+        if (count) void desktopLog(`Freed ${count} spare source image copies.`);
+      })
+      .catch(error => void desktopLog(`Source tidy-up skipped: ${errorMessage(error)}`));
+  }, 60_000).unref();
   videoConversations = new VideoConversationService(store);
   videoInspector = new VideoMediaInspector({
     get python() {

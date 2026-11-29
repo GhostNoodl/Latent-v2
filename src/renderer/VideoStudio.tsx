@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
-import { Clapperboard, FolderOpen, RotateCcw, Sparkles, Undo2 } from 'lucide-react';
+import { savedSources } from '../shared/source-types';
+import { Clapperboard, FolderOpen, RotateCcw, Sparkles, Trash2, Undo2 } from 'lucide-react';
 import type { AppSnapshot, GenerationRecord } from '../shared/types';
 import { isVideoJob } from '../shared/types';
 import type { VideoDraft, VideoHistoryRecord } from '../shared/video-types';
@@ -14,7 +15,7 @@ import { VideoClips, activeVideoJobs, jobPercent } from './VideoClips';
 import { applyVideoHistoryRestore, selectVideoHistory } from './video-history-state';
 import { videoHistoryRevision } from './queue-view';
 import { estimateVideoMs, formatDuration, safeVideoHistoryUrl } from './video-url';
-import { Busy, Notice, type RunAction } from './ui';
+import { Busy, ConfirmDialog, Notice, type RunAction } from './ui';
 import './video-studio.css';
 import './video-page.css';
 import { AssistantPanel, assistantAnchor } from './assistant/AssistantPanel';
@@ -161,6 +162,14 @@ export function VideoStudio({
   useEffect(() => {
     if (visible) void loadHistory();
   }, [visible, loadHistory, historyRevision]);
+  // Coming back from Explorer: clips deleted there drop out, restored ones come back.
+  useEffect(() => {
+    if (!visible) return;
+    const refresh = () => void loadHistory();
+    window.addEventListener('focus', refresh);
+    return () => window.removeEventListener('focus', refresh);
+  }, [visible, loadHistory]);
+  const [confirmTrash, setConfirmTrash] = useState<string>();
   useEffect(() => {
     const beforeClose = window.latent.onBeforeClose(async () => {
       closeRequested.current = true;
@@ -279,7 +288,8 @@ export function VideoStudio({
   ) =>
     action('source', async () => {
       const captured = revision.current;
-      const source = await load();
+      const loaded = await load();
+      const source = loaded && (await window.latent.keepSource(loaded.id));
       if (!source || closing.current) return;
       if (captured !== revision.current || !current.current?.activeSessionId) {
         setMessage('Image added. Pick it from the frame slot.');
@@ -519,6 +529,14 @@ export function VideoStudio({
               >
                 <FolderOpen size={14} /> Show file
               </button>
+              <button
+                type="button"
+                className="vp-ghost"
+                disabled={Boolean(pendingAction)}
+                onClick={() => setConfirmTrash(selectedRecord.id)}
+              >
+                <Trash2 size={14} /> Delete
+              </button>
             </div>
           )}
         </div>
@@ -526,7 +544,7 @@ export function VideoStudio({
           <VideoDock
             draft={draft}
             status={snapshot.video}
-            sources={snapshot.sourceImages.sources}
+            sources={savedSources(snapshot.sourceImages.sources, draft.firstFrame?.sourceId, draft.lastFrame?.sourceId)}
             busy={Boolean(pendingAction) && pendingAction !== 'reveal'}
             estimateMs={estimateMs}
             selectedImageAvailable={Boolean(selectedImage)}
@@ -596,6 +614,21 @@ export function VideoStudio({
           onMakeTake={makeTake}
           onClose={() => setShotBoardOpen(false)}
         />
+      )}
+      {confirmTrash && (
+        <ConfirmDialog
+          title="Delete this clip?"
+          confirmLabel="Move to Recycle Bin"
+          onClose={() => setConfirmTrash(undefined)}
+          onConfirm={() =>
+            action('trash', async () => {
+              await window.latent.trashVideo(confirmTrash);
+              await loadHistory();
+            })
+          }
+        >
+          <p>Changed your mind later? Restore it from the Recycle Bin and it comes right back.</p>
+        </ConfirmDialog>
       )}
     </div>
   );
