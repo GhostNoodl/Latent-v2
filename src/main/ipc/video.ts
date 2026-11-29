@@ -39,6 +39,13 @@ export function videoHandlers(ctx: HandlerContext) {
       await videoFileResponse(file, { method: 'HEAD', headers: new Headers(), signal: AbortSignal.timeout(15000) });
       shell.showItemInFolder(await privateShellPath(storageBoundary(ctx.paths, file.filename), file.filename));
     },
+    trashVideo: async value => {
+      const recordId = ctx.id.parse(value);
+      if (recordId === VIDEO_PLAYBACK_FIXTURE_ID) throw new Error('This clip can’t be deleted.');
+      const file = await ctx.videoHistory.file(recordId);
+      // The Recycle Bin is the undo: restoring the file brings the clip back.
+      await shell.trashItem(await privateShellPath(storageBoundary(ctx.paths, file.filename), file.filename));
+    },
     openVideoLicense: async () => {
       await shell.openExternal(VIDEO_AVAILABILITY.licenseUrl);
     },

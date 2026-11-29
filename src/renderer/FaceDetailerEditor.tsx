@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { savedSources } from '../shared/source-types';
 import type { AppSnapshot, GenerationDraft, GenerationRecord } from '../shared/types';
 import type { FaceDetectionReceipt } from '../shared/face-detailer-types';
 import { prepareFaceDraft, restoreFaceDraft } from '../shared/face-detailer-recipe';
@@ -162,11 +163,12 @@ function ReadyFaceDetailerEditor({
       requestedEpoch = epoch.current;
     const requestedSource = live.current.snapshot.sourceImages.sources.find(item => item.id === sourceIdRef.current);
     const previewId = live.current.preview?.id;
-    const imported =
+    const picked =
       usePreview && previewId
         ? await window.latent.useOutputAsSource(previewId)
         : await window.latent.importSourceImage();
-    if (!imported) return;
+    if (!picked) return;
+    const imported = await window.latent.keepSource(picked.id);
     if (!mounted.current || closingRef.current || requestedEpoch !== epoch.current) return;
     const currentSource = live.current.snapshot.sourceImages.sources.find(item => item.id === sourceIdRef.current);
     if (
@@ -271,7 +273,7 @@ function ReadyFaceDetailerEditor({
         >
           <option value="">Choose a saved source</option>
           {sourceId && !source && <option value={sourceId}>Missing source · {sourceId}</option>}
-          {snapshot.sourceImages.sources.map(item => (
+          {savedSources(snapshot.sourceImages.sources, sourceId).map(item => (
             <option key={item.id} value={item.id}>
               {item.name} · {item.normalized.width} × {item.normalized.height}
             </option>

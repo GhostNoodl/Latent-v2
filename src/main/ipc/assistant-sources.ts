@@ -37,6 +37,16 @@ export function assistantSourcesHandlers(ctx: HandlerContext) {
       ctx.broadcast();
       return source;
     },
+    keepSource: async sourceId => {
+      const source = await ctx.sources.keep(z.string().max(80).parse(sourceId));
+      ctx.broadcast();
+      return source;
+    },
+    forgetSources: async ids => {
+      const removed = await ctx.sources.forget(z.array(z.string().max(80)).max(10000).nullable().parse(ids));
+      if (removed) ctx.broadcast();
+      return removed;
+    },
     saveSourceMask: async (sourceId, bytes, options) => {
       const mask = await ctx.sources.saveMask(ctx.id.parse(sourceId), bytes, options);
       ctx.broadcast();

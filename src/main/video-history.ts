@@ -117,12 +117,22 @@ export class VideoHistoryService {
       throw new Error('The saved video is not an independent bounded MP4 file.');
     return filename;
   }
+  private deletedFromDisk(relativeFilename: string): boolean {
+    try {
+      fs.lstatSync(containedPath(this.paths.outputs, relativeFilename));
+      return false;
+    } catch (error) {
+      return ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '');
+    }
+  }
   snapshot(): VideoHistorySnapshot {
     const records: VideoHistoryRecord[] = [],
       warnings: string[] = [];
     for (const value of this.store.videoRecords()) {
       try {
         const record = this.parse(value);
+        // Deleted from disk (Explorer, Recycle Bin): hide it. Restoring the file brings it back.
+        if (this.deletedFromDisk(record.relativeFilename)) continue;
         records.push(this.visible(record));
         try {
           if (fs.statSync(this.ownedPath(record.relativeFilename)).size !== record.media.bytes)

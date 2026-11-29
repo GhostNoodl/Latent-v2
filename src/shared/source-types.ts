@@ -36,6 +36,8 @@ export interface SourceImageAsset {
   id: string;
   name: string;
   createdAt: string;
+  /** Set when someone picked this image as a source; only these show in the saved list. */
+  keptAt?: string;
   original: SourceImageIdentity;
   normalized: SourceImageIdentity & { mimeType: 'image/png' };
   normalizedStoredSeparately: boolean;
@@ -61,4 +63,18 @@ export interface SourceImageInventory {
   schemaVersion: 1;
   sources: SourceImageAsset[];
   masks: SourceMaskAsset[];
+}
+
+/**
+ * The saved sources a picker shows: ones someone kept, most recently kept first, plus any
+ * the current settings already use so a selection never vanishes from its own list.
+ */
+export function savedSources(
+  sources: readonly SourceImageAsset[],
+  ...inUse: Array<string | undefined>
+): SourceImageAsset[] {
+  const using = new Set(inUse.filter((id): id is string => Boolean(id)));
+  return sources
+    .filter(source => source.keptAt || using.has(source.id))
+    .sort((a, b) => (b.keptAt ?? b.createdAt).localeCompare(a.keptAt ?? a.createdAt));
 }

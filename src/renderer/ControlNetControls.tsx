@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ImagePlus, Plus, ScanLine } from 'lucide-react';
 import type { AppSnapshot, GenerationDraft, GenerationRecord } from '../shared/types';
 import type { ControlNetSettings } from '../shared/controlnet-types';
-import type { SourceImageAsset } from '../shared/source-types';
+import { savedSources, type SourceImageAsset } from '../shared/source-types';
 import { Field, Notice, Toggle, type RunAction } from './ui';
 
 export function ControlNetControls({
@@ -72,9 +72,10 @@ export function ControlNetControls({
     setPending(true);
     try {
       await run('control-source', async () => {
-        const source = preview
+        const imported = preview
           ? await window.latent.useOutputAsSource(selected!.id)
           : await window.latent.importSourceImage();
+        const source = imported && (await window.latent.keepSource(imported.id));
         if (source && mounted.current && request === importRequest.current && revision === ownership.current.revision)
           choose(source);
       });
@@ -115,7 +116,7 @@ export function ControlNetControls({
           >
             <option value="">Choose a saved source…</option>
             {settings && !source && <option value={settings.sourceId}>Missing reference</option>}
-            {snapshot.sourceImages.sources.map(item => (
+            {savedSources(snapshot.sourceImages.sources, settings?.sourceId).map(item => (
               <option key={item.id} value={item.id}>
                 {item.name}
               </option>

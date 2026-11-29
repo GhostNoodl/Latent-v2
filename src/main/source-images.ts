@@ -20,6 +20,11 @@ import {
 } from '../shared/source-types';
 
 const INDEX_KEY = 'source-images:v1';
+/** Set once older studios have had their hand-picked sources marked as kept. */
+const KEPT_MIGRATION_KEY = 'source-images:kept-migration:v1';
+/** Copies of gallery images that nobody kept lose their duplicate original after this long. */
+const TRIM_AFTER_MS = 2 * 24 * 60 * 60 * 1000;
+const ORIGINAL_NAMES = ['original.png', 'original.jpg', 'original.webp'];
 const SOURCE_ID = /^src_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const MASK_ID = /^mask_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const maskEditSchema = z.union([
@@ -77,6 +82,7 @@ const sourceSchema = z
     id: z.string().regex(SOURCE_ID),
     name: z.string().min(1).max(255),
     createdAt: z.iso.datetime(),
+    keptAt: z.iso.datetime().optional(),
     original: identitySchema,
     normalized: identitySchema.extend({ mimeType: z.literal('image/png') }),
     normalizedStoredSeparately: z.boolean(),
@@ -380,6 +386,130 @@ export class SourceImageService {
     this.directory = path.join(paths.inputs, 'source-images');
     if (!inside(paths.root, paths.inputs) || path.resolve(paths.root) === path.resolve(paths.inputs))
       throw new Error('Source images must be inside the private studio input directory.');
+    this.markOlderPicks();
+  }
+
+  /**
+   * Before "kept" existed every import landed in the saved list. Keep what someone picked by hand
+   * (imported files, drops, anything with a mask) and let the automatic copies of gallery images drop out.
+   */
+  private markOlderPicks() {
+    if (this.store.getState<boolean>(KEPT_MIGRATION_KEY, false)) return;
+    try {
+      const inventory = this.list();
+      const masked = new Set(inventory.masks.map(mask => mask.sourceId));
+      for (const source of inventory.sources)
+        if (!source.keptAt && (masked.has(source.id) || (!source.originGenerationId && source.name !== 'Live paint')))
+          source.keptAt = source.createdAt;
+      this.store.setState(INDEX_KEY, inventorySchema.parse(inventory));
+      this.store.setState(KEPT_MIGRATION_KEY, true);
+    } catch {
+      // A damaged index is reported by list() where it is used; nothing to mark here.
+    }
+  }
+
+  /** Puts a source in the saved list (or bumps it to the top). Nothing on disk changes. */
+  keep(id: string): Promise<SourceImageAsset> {
+    return this.exclusive(async () => {
+      if (typeof id !== 'string' || !SOURCE_ID.test(id)) throw new Error('Invalid source image ID.');
+      const inventory = this.list();
+      const source = inventory.sources.find(item => item.id === id);
+      if (!source) throw new Error('This source image is no longer registered.');
+      source.keptAt = new Date().toISOString();
+      this.store.setState(INDEX_KEY, inventorySchema.parse(inventory));
+      return structuredClone(source);
+    });
+  }
+
+  /** Takes sources off the saved list (all of them when `ids` is null). Files and recipes are untouched. */
+  forget(ids: string[] | null): Promise<number> {
+    return this.exclusive(async () => {
+      if (ids !== null && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')))
+        throw new Error('Invalid source list.');
+      const wanted = ids === null ? undefined : new Set(ids);
+      const inventory = this.list();
+      let count = 0;
+      for (const source of inventory.sources)
+        if (source.keptAt && (!wanted || wanted.has(source.id))) {
+          delete source.keptAt;
+          count++;
+        }
+      if (count) this.store.setState(INDEX_KEY, inventorySchema.parse(inventory));
+      return count;
+    });
+  }
+
+  /**
+   * Frees space taken by copies of gallery images that nobody kept: their original file is a
+   * byte-for-byte copy of the gallery image, so it is removed and copied back if a recipe needs it.
+   * Only done while the gallery image still matches exactly. Gallery images are never touched.
+   */
+  trimCopies(now = Date.now()): Promise<number> {
+    return this.exclusive(async () => {
+      const inventory = this.list();
+      const masked = new Set(inventory.masks.map(mask => mask.sourceId));
+      let trimmed = 0;
+      try {
+        await this.assertManagedDirectory(false);
+      } catch {
+        return 0; // No sources saved yet, or a folder we won't touch.
+      }
+      for (const source of inventory.sources) {
+        if (source.keptAt || !source.originGenerationId || masked.has(source.id)) continue;
+        if (this.liveSketches.has(source.id) || now - Date.parse(source.createdAt) < TRIM_AFTER_MS) continue;
+        const originalPath = path.join(this.directory, source.id, `original.${extensions[source.original.mimeType]}`);
+        if (!inside(this.directory, originalPath)) continue;
+        try {
+          await fs.lstat(originalPath);
+        } catch {
+          continue; // Already trimmed.
+        }
+        const gallery = await this.galleryCopy(source).catch(() => undefined);
+        if (!gallery) continue;
+        await assertNoLinks(originalPath);
+        await fs.unlink(originalPath);
+        trimmed++;
+      }
+      return trimmed;
+    });
+  }
+
+  /** The gallery image this source was copied from, only if it is still byte-for-byte the same. */
+  private async galleryCopy(source: SourceImageAsset): Promise<Buffer | undefined> {
+    if (!source.originGenerationId) return undefined;
+    const record = this.store.record(source.originGenerationId);
+    if (!record) return undefined;
+    const file = path.resolve(this.paths.outputs, record.filename);
+    if (!inside(this.paths.outputs, file)) return undefined;
+    const bytes = await readBoundedFile(file, SOURCE_IMAGE_LIMITS.maxInputBytes);
+    return bytes.length === source.original.bytes && hash(bytes) === source.original.sha256 ? bytes : undefined;
+  }
+
+  /** Puts back a trimmed original from its gallery image. Leaves things as they are if that isn't possible. */
+  private async restoreOriginal(source: SourceImageAsset, originalPath: string) {
+    if (!source.originGenerationId) return;
+    try {
+      await fs.lstat(originalPath);
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return;
+    }
+    const bytes = await this.galleryCopy(source).catch(() => undefined);
+    if (!bytes) return;
+    await this.assertManagedDirectory(false);
+    const pending = `${originalPath}.${randomUUID()}.restore`;
+    if (!inside(this.directory, pending)) return;
+    const handle = await fs.open(pending, 'wx', 0o600);
+    try {
+      await handle.writeFile(bytes);
+      await handle.sync();
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(pending, originalPath).catch(async error => {
+      await fs.unlink(pending).catch(() => {});
+      throw error;
+    });
   }
 
   list(): SourceImageInventory {
@@ -461,7 +591,11 @@ export class SourceImageService {
 
   /** A Live paint sketch. Kept like any source until Live paint discards the ones nobody kept. */
   async importLiveSketch(bytes: Uint8Array): Promise<SourceImageAsset> {
-    const source = await this.importBytes(bytes, 'Live paint');
+    const source = await this.exclusive(() => {
+      if (!(bytes instanceof Uint8Array) || bytes.byteLength === 0) throw new Error('The dropped file is empty.');
+      if (bytes.byteLength > SOURCE_IMAGE_LIMITS.maxInputBytes) throw new Error('The dropped image is too large.');
+      return this.importOriginal(Buffer.from(bytes), 'Live paint', undefined, false);
+    });
     this.liveSketches.add(source.id);
     return source;
   }
@@ -489,7 +623,7 @@ export class SourceImageService {
         const folder = path.join(this.directory, id);
         if (!inside(this.directory, folder)) continue;
         // Only the files a source can hold, never a recursive delete.
-        for (const name of ['original.png', 'original.jpg', 'original.webp', 'image.png'])
+        for (const name of [...ORIGINAL_NAMES, 'image.png'])
           await fs.unlink(path.join(folder, name)).catch(error => {
             if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
           });
@@ -499,8 +633,26 @@ export class SourceImageService {
     });
   }
 
-  private async importOriginal(original: Buffer, name: string, originGenerationId?: string) {
+  private async importOriginal(original: Buffer, name: string, originGenerationId?: string, reuse = true) {
     const mimeType = inspectContainer(original);
+    if (reuse) {
+      // The same picture used again (Enhance twice, Edit, drags) reuses its source instead of piling up copies.
+      const sha256 = hash(original);
+      for (const existing of this.list().sources) {
+        if (
+          existing.original.sha256 !== sha256 ||
+          existing.originGenerationId !== originGenerationId ||
+          existing.name === 'Live paint' ||
+          this.liveSketches.has(existing.id)
+        )
+          continue;
+        const usable = await this.resolve(existing.id).then(
+          () => true,
+          () => false,
+        );
+        if (usable) return structuredClone(existing);
+      }
+    }
     const decoded = await this.decoder(Buffer.from(original));
     if (decoded.mimeType !== mimeType) throw new Error('The image decoder disagrees with the file format.');
     assertDimensions(decoded.originalWidth, decoded.originalHeight);
@@ -553,6 +705,7 @@ export class SourceImageService {
     const normalizedPath = source.normalizedStoredSeparately
       ? path.join(this.directory, id, 'image.png')
       : originalPath;
+    await this.restoreOriginal(source, originalPath).catch(() => {});
     await this.verifyIdentity(originalPath, source.original);
     if (normalizedPath !== originalPath) await this.verifyIdentity(normalizedPath, source.normalized);
     return { source, originalPath, normalizedPath };
