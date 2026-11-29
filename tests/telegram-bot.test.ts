@@ -59,7 +59,7 @@ function harness() {
     calls.push({ method, body });
     const reply = (result: unknown) => new Response(JSON.stringify({ ok: true, result }));
     if (method === 'getMe') return reply({ username: 'latent_test_bot' });
-    if (method === 'sendPhoto') return reply({ message_id: 500 + calls.length });
+    if (method === 'sendPhoto' || method === 'sendMessage') return reply({ message_id: 500 + calls.length });
     if (method === 'getFile') return reply({ file_path: 'photos/file_1.jpg', file_size: 3 });
     if (method === 'getUpdates') {
       const batch = updates.shift();
@@ -174,6 +174,7 @@ it('queues prompts from allowed users, ignores strangers and sends finished imag
   expect(sent()[0].body).toMatchObject({ chat_id: STRANGER });
   expect(sent()[0].body.text).toContain(`Your Telegram user ID is ${STRANGER}`);
   expect(sent()[1].body.text).toMatch(/^Queued!/);
+  expect(sent()[1].body.reply_markup.inline_keyboard[0][0].text).toBe('✖ Cancel');
   expect(h.queued.map(draft => draft.prompt)).toEqual(['a cozy cabin in the snow', 'a red fox']);
   expect(h.queued[0]).toMatchObject({ checkpointId: 'model-a', seed: 'random' });
 
@@ -229,7 +230,8 @@ it('changes settings per chat with commands, buttons and one-off prompt flags', 
 
   h.push(h.message(OWNER, '/model'));
   await h.until(() => sent().length === 1);
-  expect(sent()[0].text).toContain('2. Beta Pony');
+  expect(sent()[0].text).toContain('Model: Alpha XL');
+  expect(sent()[0].reply_markup.inline_keyboard[0][0].text).toBe('✓ Alpha XL');
   expect(sent()[0].reply_markup.inline_keyboard[1][0]).toEqual({ text: 'Beta Pony', callback_data: 'set:model:2' });
 
   // A tap on the second model, then typed changes.
@@ -239,7 +241,7 @@ it('changes settings per chat with commands, buttons and one-off prompt flags', 
       callback_query: {
         id: 'q1',
         from: { id: OWNER },
-        message: { chat: { id: OWNER, type: 'private' } },
+        message: { message_id: 77, chat: { id: OWNER, type: 'private' } },
         data: 'set:model:2',
       },
     },
@@ -250,6 +252,10 @@ it('changes settings per chat with commands, buttons and one-off prompt flags', 
   );
   await h.until(() => h.queued.length === 1);
   expect(h.calls.find(call => call.method === 'answerCallbackQuery')?.body.text).toBe('Model set to Beta Pony.');
+  // The tap changes the menu it came from instead of adding a message.
+  const edit = h.calls.find(call => call.method === 'editMessageText')!.body;
+  expect(edit).toMatchObject({ chat_id: OWNER, message_id: 77 });
+  expect(edit.text).toMatch(/^Beta Pony/);
   expect(sent().map(body => body.text)).toContain('Steps needs a whole number from 1 to 100.');
   expect(h.queued[0]).toMatchObject({
     prompt: 'a lighthouse',
@@ -265,7 +271,7 @@ it('changes settings per chat with commands, buttons and one-off prompt flags', 
   // Flags were one-off; the chat's own settings stay, and /again repeats the whole line.
   h.push(h.message(OWNER, '/settings'), h.message(OWNER, '/reset'), h.message(OWNER, 'a plain prompt'));
   await h.until(() => h.queued.length === 2);
-  expect(sent().find(body => body.text.startsWith('Model: Beta Pony'))?.text).toContain('Steps 28');
+  expect(sent().find(body => body.text.startsWith('Beta Pony'))?.text).toContain('28 steps');
   expect(h.queued[1]).toMatchObject({ checkpointId: 'model-a', loras: [], width: 1024, seed: 'random' });
   h.push(h.message(OWNER, '/again'));
   await h.until(() => h.queued.length === 3);
@@ -389,9 +395,9 @@ it('makes saved prompts and lists newer models next to the checkpoints', async (
   expect(h.queued[0].prompt).toBe('a tiny robot gardener');
 
   h.push(h.message(OWNER, '/model'));
-  await h.until(() => sent().some(call => call.body.text.includes('Newer models')));
-  const list = sent().find(call => call.body.text.includes('Newer models'))!.body.text;
-  expect(list).toContain('3. Krea 2 Turbo');
+  await h.until(() => sent().some(call => call.body.text.startsWith('Model:')));
+  const list = sent().find(call => call.body.text.startsWith('Model:'))!.body.reply_markup.inline_keyboard;
+  expect(list[2][0]).toEqual({ text: 'Krea 2 Turbo ✦', callback_data: 'set:model:3' });
   h.push(h.message(OWNER, '/model 3'), h.message(OWNER, 'a neon street --steps 6'));
   await h.until(() => h.queued.length === 2);
   expect(h.queued[1]).toMatchObject({ imageModel: 'krea2-turbo', checkpointId: '', steps: 6, loras: [] });
@@ -467,7 +473,7 @@ it('makes clips with /video and sends them back', async () => {
     height: 832,
     seed: 'random',
   });
-  await h.until(() => sent().some(call => call.body.text.startsWith('Queued a clip!')));
+  await h.until(() => sent().some(call => call.body.text.startsWith('Queued!') && call.body.text.includes('Better')));
 
   const job = h.jobs[0] as VideoJob;
   job.status = 'completed';
@@ -610,4 +616,203 @@ it('copies the settings from the last image made on the PC, skipping its own', a
   });
   await h.until(() => h.queued.length === 2);
   expect(h.queued[1]).toMatchObject({ prompt: 'a misty forest', checkpointId: 'model-b', steps: 33, seed: 'random' });
+});
+
+const tap = (data: string, messageId?: number, id = String(Math.random())) => ({
+  update_id: Math.floor(Math.random() * 1e6) + 10_000,
+  callback_query: {
+    id,
+    from: { id: OWNER },
+    message: { ...(messageId ? { message_id: messageId } : {}), chat: { id: OWNER, type: 'private' } },
+    data,
+  },
+});
+
+it('keeps one live status message per job and tidies it away when the picture lands', async () => {
+  const h = harness();
+  const recordId = 'f'.repeat(32);
+  const record = {
+    id: recordId,
+    jobId: 'job1',
+    actualSeed: '42',
+    width: 1024,
+    height: 1024,
+    draft: { ...structuredClone(DEFAULT_DRAFT), checkpointId: 'model-a', prompt: 'a paper boat' },
+    loras: [],
+  } as unknown as GenerationRecord;
+  h.ports.record = id => (id === recordId ? record : undefined);
+  bot = new TelegramBotService(h.ports);
+  await bot.setToken(TOKEN);
+  await bot.saveSettings({ enabled: true, allowedUserIds: [String(OWNER)] });
+  await h.until(() => bot!.status().state === 'online');
+  h.push(h.message(OWNER, 'a paper boat'));
+  await h.until(() => h.calls.some(call => call.method === 'sendMessage'));
+  const status = h.calls.findIndex(call => call.method === 'sendMessage');
+  const statusId = 500 + status + 1;
+  await h.until(() => (h.state.get('telegram.jobs.v1') as any)?.job1?.status === statusId);
+  expect(h.calls[status].body.text).toContain('Alpha XL · 1024×1024 · 28 steps');
+
+  const job = h.jobs[0];
+  job.status = 'running';
+  job.progress = 10;
+  const now = Date.now;
+  Date.now = () => now() + 10_000;
+  try {
+    await bot.refresh();
+  } finally {
+    Date.now = now;
+  }
+  const edit = h.calls.find(call => call.method === 'editMessageText')!.body;
+  expect(edit).toMatchObject({ chat_id: OWNER, message_id: statusId });
+  expect(edit.text).toMatch(/^Making it… 50%\n▓{6}░{6}/);
+  expect(edit.reply_markup.inline_keyboard[0][0]).toEqual({ text: '✖ Cancel', callback_data: 'cancel:job1' });
+
+  h.records.push(record);
+  job.status = 'completed';
+  bot.jobFinished(job);
+  await h.until(() => h.calls.some(call => call.method === 'deleteMessage'));
+  expect(h.calls.find(call => call.method === 'deleteMessage')!.body).toEqual({ chat_id: OWNER, message_id: statusId });
+  const photo = h.calls.find(call => call.method === 'sendPhoto')!.body;
+  const buttons = JSON.parse(photo.reply_markup)
+    .inline_keyboard.flat()
+    .map((b: { text: string }) => b.text);
+  expect(buttons).toEqual(['🔁 Again', '✨ Enhance', '📎 File', '✏️ Change', '⚙️ Settings']);
+
+  // The file button sends the untouched PNG as a document.
+  h.push(tap(`file:${recordId}`, 600));
+  await h.until(() => h.calls.some(call => call.method === 'sendDocument'));
+  const file = h.calls.find(call => call.method === 'sendDocument')!.body;
+  expect((file.document as File).name).toBe(`latent-${recordId}.png`);
+  expect(JSON.parse(file.reply_parameters).message_id).toBe(600);
+
+  // Again makes the same picture with a new seed.
+  h.push(tap(`again:${recordId}`, 600));
+  await h.until(() => h.queued.length === 2);
+  expect(h.queued[1]).toMatchObject({ prompt: 'a paper boat', checkpointId: 'model-a', seed: 'random' });
+});
+
+it('says a job failed in its status message instead of a new one', async () => {
+  const h = harness();
+  bot = new TelegramBotService(h.ports);
+  await bot.setToken(TOKEN);
+  await bot.saveSettings({ enabled: true, allowedUserIds: [String(OWNER)] });
+  await h.until(() => bot!.status().state === 'online');
+  h.push(h.message(OWNER, 'a broken thing'));
+  await h.until(() => Boolean((h.state.get('telegram.jobs.v1') as any)?.job1?.status));
+  const job = h.jobs[0];
+  job.status = 'failed';
+  job.error = 'Out of memory.';
+  bot.jobFinished(job);
+  await h.until(() => h.calls.some(call => call.method === 'editMessageText'));
+  expect(h.calls.find(call => call.method === 'editMessageText')!.body.text).toBe(
+    'That one didn’t work: Out of memory.',
+  );
+  expect(h.calls.filter(call => call.method === 'sendMessage')).toHaveLength(1);
+});
+
+it('runs the menus in one message and switches LoRAs with a tap', async () => {
+  const h = harness();
+  bot = new TelegramBotService(h.ports);
+  await bot.setToken(TOKEN);
+  await bot.saveSettings({ enabled: true, allowedUserIds: [String(OWNER)] });
+  await h.until(() => bot!.status().state === 'online');
+  expect(h.calls.find(call => call.method === 'setMyCommands')!.body.commands[0].command).toBe('menu');
+  const edits = () => h.calls.filter(call => call.method === 'editMessageText').map(call => call.body);
+
+  h.push(h.message(OWNER, '/menu'));
+  await h.until(() => h.calls.some(call => call.method === 'sendMessage'));
+  const home = h.calls.find(call => call.method === 'sendMessage')!.body;
+  expect(home.text).toMatch(/^Alpha XL\n1024×1024 · 28 steps · CFG/);
+  expect(home.reply_markup.inline_keyboard[1][0]).toEqual({ text: '🧩 LoRAs', callback_data: 'm:loras' });
+
+  h.push(tap('m:loras', 10));
+  await h.until(() => edits().length === 1);
+  expect(edits()[0].reply_markup.inline_keyboard[0]).toEqual([{ text: '○ Detail Tweaker', callback_data: 'lora:t:1' }]);
+  h.push(tap('lora:t:1', 10));
+  await h.until(() => edits().length === 2);
+  expect(edits()[1].reply_markup.inline_keyboard[0].map((b: { text: string }) => b.text)).toEqual([
+    '✅ Detail Tweaker · 1',
+    '−',
+    '+',
+  ]);
+  h.push(tap(edits()[1].reply_markup.inline_keyboard[0][2].callback_data, 10));
+  await h.until(() => edits().length === 3);
+  expect(edits()[2].reply_markup.inline_keyboard[0][0].text).toBe('✅ Detail Tweaker · 1.1');
+  h.push(tap('m:more', 10), tap('set:steps:30', 10));
+  await h.until(() => edits().length === 5);
+  expect(edits()[4].reply_markup.inline_keyboard[0][1].text).toBe('30 steps');
+  h.push(tap('m:home', 10));
+  await h.until(() => edits().length === 6);
+  expect(edits()[5].text).toMatch(/^Alpha XL \+ Detail Tweaker\n1024×1024 · 30 steps/);
+  h.push(h.message(OWNER, 'a cat'));
+  await h.until(() => h.queued.length === 1);
+  expect(h.queued[0]).toMatchObject({ steps: 30, loras: [{ modelId: 'lora-1', weight: 1.1 }] });
+
+  h.push(tap('lora:t:1', 10));
+  await h.until(() => edits().length === 7);
+  expect(edits()[6].reply_markup.inline_keyboard[0]).toEqual([
+    { text: '○ Detail Tweaker · 1.1', callback_data: 'lora:t:1' },
+  ]);
+  h.push(tap('do:reset', 10));
+  await h.until(() => edits().length === 8);
+  expect(edits()[7].text).toMatch(/^Alpha XL\n1024×1024 · 28 steps/);
+});
+
+it('asks what to change when Change is tapped under a picture, then edits it', async () => {
+  const h = harness();
+  const edits: QwenEditJobRequest[] = [];
+  const recordId = 'a'.repeat(32);
+  h.ports.record = id =>
+    id === recordId
+      ? ({ id, jobId: 'x', draft: { ...structuredClone(DEFAULT_DRAFT), prompt: 'a dog' } } as GenerationRecord)
+      : undefined;
+  h.ports.useOutputAsSource = async id => sourceAsset('src_33333333-3333-3333-3333-333333333333', 1024, 1024, id);
+  h.ports.editProfile = () => 'lightning8';
+  h.ports.queueEdit = async request => {
+    edits.push(request);
+    const job = {
+      id: 'edit1',
+      createdAt: new Date().toISOString(),
+      status: 'queued',
+      progress: 0,
+      progressMax: 8,
+      outputIds: [],
+      draft: structuredClone(DEFAULT_DRAFT),
+    } as unknown as GenerationJob;
+    h.jobs.push(job);
+    return job;
+  };
+  h.state.set('telegram.sent.v1', { [`${OWNER}:321`]: recordId });
+  bot = new TelegramBotService(h.ports);
+  await bot.setToken(TOKEN);
+  await bot.saveSettings({ enabled: true, allowedUserIds: [String(OWNER)] });
+  await h.until(() => bot!.status().state === 'online');
+
+  h.push(tap('ask:edit', 321));
+  await h.until(() => h.calls.some(call => call.method === 'sendMessage'));
+  const index = h.calls.findIndex(call => call.method === 'sendMessage');
+  const question = h.calls[index].body;
+  expect(question.text).toBe('What should change?');
+  expect(question.reply_markup.force_reply).toBe(true);
+  expect(question.reply_parameters.message_id).toBe(321);
+  h.push({
+    update_id: 77_777,
+    message: {
+      message_id: 900,
+      from: { id: OWNER },
+      chat: { id: OWNER, type: 'private' },
+      text: 'give him a hat',
+      reply_to_message: {
+        message_id: 500 + index + 1,
+        chat: { id: OWNER, type: 'private' },
+        text: 'What should change?',
+      },
+    },
+  });
+  await h.until(() => edits.length === 1);
+  expect(edits[0]).toMatchObject({
+    instruction: 'give him a hat',
+    sourceId: 'src_33333333-3333-3333-3333-333333333333',
+    lineage: { parentRecordId: recordId },
+  });
 });

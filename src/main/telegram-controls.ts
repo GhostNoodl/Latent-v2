@@ -534,7 +534,11 @@ export function isCreateImage(record: GenerationRecord) {
 }
 
 /** Copies the settings an image was made with into a chat (everything but the prompt and seed). */
-export function settingsFromRecord(ctx: ControlContext, record: GenerationRecord): ControlResult {
+export function settingsFromRecord(
+  ctx: ControlContext,
+  record: GenerationRecord,
+  what = 'your last image on the PC',
+): ControlResult {
   const draft = record.draft;
   if (draft.imageModel) {
     if (!(ctx.imageModels ?? []).includes(draft.imageModel))
@@ -557,7 +561,7 @@ export function settingsFromRecord(ctx: ControlContext, record: GenerationRecord
     overrides,
     classic: null,
     message: [
-      `Using the settings from your last image on the PC: ${name}${used ? ` + ${used} LoRA${used === 1 ? '' : 's'}` : ''}, ${draft.width}×${draft.height}, ${draft.steps} steps, CFG ${draft.cfg}${draft.hiresFix ? ', hires fix' : ''}${draft.autoFace ? ', face fix' : ''}.`,
+      `Using the settings from ${what}: ${name}${used ? ` + ${used} LoRA${used === 1 ? '' : 's'}` : ''}, ${draft.width}×${draft.height}, ${draft.steps} steps, CFG ${draft.cfg}${draft.hiresFix ? ', hires fix' : ''}${draft.autoFace ? ', face fix' : ''}.`,
       missing.length
         ? `${missing.length} of its LoRAs ${missing.length === 1 ? "isn't" : "aren't"} installed anymore, so I left ${missing.length === 1 ? 'it' : 'them'} out.`
         : '',
