@@ -3,7 +3,13 @@ import path from 'node:path';
 import type { AppPaths, SageAttentionStatus } from '../shared/types';
 import { downloadAssistantAsset } from './assistant-download';
 import { runEnvironmentCommand } from './runtime-environment-command';
-import { SAGE_ATTENTION_WHEELS, containedPath, hasSageAttention, validateRuntimePaths } from './runtime-config';
+import {
+  SAGE_ATTENTION_PACKAGES,
+  SAGE_ATTENTION_WHEELS,
+  containedPath,
+  hasSageAttention,
+  validateRuntimePaths,
+} from './runtime-config';
 import { probeInstalledPackages } from './runtime-update-probe';
 import { withStoppedBackendLock } from './reviewed-asset-lock';
 import type { EnvironmentCommand } from './runtime-environments';
@@ -92,18 +98,7 @@ export class SageAttentionService {
     this.update({ state: 'installing', message: MESSAGES.installing });
     try {
       await this.deps.stoppedLock(this.paths, controller.signal, async signal => {
-        const cache = containedPath(this.paths.root, path.join(this.paths.cache, 'sage-attention'));
-        await fs.mkdir(cache, { recursive: true });
-        const wheels: string[] = [];
-        for (const wheel of SAGE_ATTENTION_WHEELS)
-          wheels.push(await this.deps.download(wheel, cache, signal, () => {}));
-        const uv = path.join(this.paths.runtime, 'tools', 'uv.exe');
-        await this.deps.command(
-          uv,
-          ['pip', 'install', '--python', this.paths.python, '--no-deps', '--no-index', '--offline', ...wheels],
-          this.paths,
-          signal,
-        );
+        await installSageWheels(this.paths, this.paths.python, signal, this.deps);
         const observed = await this.deps.probe(this.paths, signal);
         if (!hasSageAttention(observed.packages)) throw new Error("SageAttention didn't install correctly. Try again.");
       });
@@ -123,4 +118,69 @@ export class SageAttentionService {
   cancel() {
     this.controller?.abort();
   }
+}
+
+/** Downloads (or reuses) the pinned wheels and installs them offline into one Python. */
+async function installSageWheels(
+  paths: AppPaths,
+  python: string,
+  signal: AbortSignal,
+  deps: Pick<SageAttentionDeps, 'download' | 'command'>,
+) {
+  const cache = containedPath(paths.root, path.join(paths.cache, 'sage-attention'));
+  await fs.mkdir(cache, { recursive: true });
+  const wheels: string[] = [];
+  for (const wheel of SAGE_ATTENTION_WHEELS) wheels.push(await deps.download(wheel, cache, signal, () => {}));
+  const uv = path.join(paths.runtime, 'tools', 'uv.exe');
+  await deps.command(
+    uv,
+    ['pip', 'install', '--python', python, '--no-deps', '--no-index', '--offline', ...wheels],
+    paths,
+    signal,
+  );
+}
+
+/**
+ * An engine update builds a fresh Python without the add-on. When the current engine
+ * has it, put it into the new one too, so the speed setting keeps working after the switch.
+ * Never fails the update: on any problem the new Python is left without the add-on
+ * (as before) and the person can press Install again.
+ */
+export async function carrySageAttention(
+  paths: AppPaths,
+  from: AppPaths,
+  to: AppPaths,
+  signal: AbortSignal,
+  deps: Partial<Omit<SageAttentionDeps, 'stoppedLock'>> = {},
+): Promise<'carried' | 'skipped' | 'failed'> {
+  const use = {
+    probe: probeInstalledPackages,
+    download: downloadAssistantAsset,
+    command: runEnvironmentCommand,
+    platform: process.platform,
+    ...deps,
+  };
+  if (use.platform !== 'win32') return 'skipped';
+  try {
+    if (!hasSageAttention((await use.probe(from, signal)).packages)) return 'skipped';
+  } catch {
+    return 'skipped';
+  }
+  try {
+    await installSageWheels(paths, to.python, signal, use);
+    if (hasSageAttention((await use.probe(to, signal)).packages)) return 'carried';
+  } catch {
+    signal.throwIfAborted();
+  }
+  // Half an add-on would make the new engine's package check fail, so take it back out.
+  const uv = path.join(paths.runtime, 'tools', 'uv.exe');
+  await use
+    .command(
+      uv,
+      ['pip', 'uninstall', '--python', to.python, ...SAGE_ATTENTION_PACKAGES.map(pin => pin.name)],
+      paths,
+      signal,
+    )
+    .catch(() => undefined);
+  return 'failed';
 }

@@ -24,7 +24,8 @@ import { extractRuntimeZip } from './runtime-archive';
 import { withReviewedAssetLock } from './reviewed-asset-lock';
 import { prepareRuntimeEnvironment, runtimeEnvironmentPaths, verifiedRuntimeEnvironment } from './runtime-environments';
 import { runEnvironmentCommand } from './runtime-environment-command';
-import { validateRuntimePaths } from './runtime-config';
+import { SAGE_ATTENTION_PACKAGES, validateRuntimePaths } from './runtime-config';
+import { carrySageAttention } from './sage-attention';
 import { RuntimeEnvironmentMismatch, verifyUpdateEnvironment, verifyUpdateSyntax } from './runtime-update-probe';
 import {
   assertUpdateTree,
@@ -139,6 +140,11 @@ const journalSchema = z
   })
   .strict();
 type Journal = z.infer<typeof journalSchema>;
+/** The new engine's package check only accepts the add-on when its set lists it. */
+const hasSageAttentionPins = (set: ReviewedRuntimeSet) =>
+  (set.optionalPackageSets ?? []).some(group =>
+    SAGE_ATTENTION_PACKAGES.every(pin => group.some(item => item.name === pin.name && item.version === pin.version)),
+  );
 const text = (error: unknown) => (error instanceof Error ? error.message : String(error));
 export function runtimeUpdatePaths(paths: AppPaths) {
   const root = path.join(paths.runtime, 'updates');
@@ -403,6 +409,8 @@ export class RuntimeUpdateService {
       if (kind === 'update' && target.sequence <= baseline.sequence)
         throw new Error('There is no newer engine yet. You can reinstall this version instead.');
       this.update({ message: 'Checking the engine’s packages…' });
+      let currentPython: AppPaths | undefined;
+      let sageMissed = false;
       if (repairEnvironment) {
         let mismatch = false;
         try {
@@ -412,7 +420,7 @@ export class RuntimeUpdateService {
           mismatch = true;
         }
         if (!mismatch) throw new Error('The engine’s packages are already fine. Nothing to repair.');
-      } else await this.environment(saved.current, signal);
+      } else currentPython = await this.environment(saved.current, signal);
       const original = await this.archive(baseline, signal);
       const archive = target.id === baseline.id ? original : await this.archive(target, signal);
       const baseBackend = await inspectUpdateTree(this.paths.backend, signal);
@@ -467,6 +475,15 @@ export class RuntimeUpdateService {
             message => this.update({ message, progress: undefined }),
           )
         ).id;
+        if (currentPython && hasSageAttentionPins(target)) {
+          this.update({ message: 'Adding SageAttention to the new engine…', progress: undefined });
+          const next = runtimeEnvironmentPaths(this.paths, environmentId).paths;
+          const carried = await carrySageAttention(this.paths, currentPython, next, signal);
+          if (carried === 'failed') {
+            sageMissed = true;
+            await verifyUpdateEnvironment(next, target, signal);
+          }
+        }
       }
       const prepared: RuntimeUpdateStage = {
         id: stageId,
@@ -496,7 +513,9 @@ export class RuntimeUpdateService {
       this.update({
         state: 'staged',
         staged: prepared,
-        message: 'The update is downloaded. Install it when nothing is generating.',
+        message: sageMissed
+          ? "The update is downloaded. Install it when nothing is generating. SageAttention couldn't come along, so install it again in Settings afterwards."
+          : 'The update is downloaded. Install it when nothing is generating.',
         progress: 100,
       });
       this.history(

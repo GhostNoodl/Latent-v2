@@ -13,12 +13,7 @@ import { DEFAULT_IMAGE_VERSIONS } from '../shared/image-versions';
 import { Busy, ConfirmDialog, Notice, Toggle, type RunAction } from './ui';
 import { RuntimeUpdates } from './RuntimeUpdates';
 import { StorageOverview } from './StorageOverview';
-import {
-  HardwareDetails,
-  HardwareSummary,
-  StartingPresets,
-  type HardwareRecommendationsProps,
-} from './HardwareRecommendations';
+import { HardwareDetails, HardwareSummary, type HardwareRecommendationsProps } from './HardwareRecommendations';
 
 function scrollBackendLogs(event: KeyboardEvent<HTMLPreElement>) {
   if (
@@ -418,18 +413,6 @@ export function StudioSettings({
               />
             </fieldset>
           </div>
-          <PanelRow
-            id="presets"
-            {...rows}
-            title="Starting settings for this PC"
-            hint="Suggested size and steps for your prompt."
-          >
-            <StartingPresets
-              status={snapshot.hardwareProfiles}
-              busy={settingsBusy || runtimeWorking}
-              {...hardwareActions}
-            />
-          </PanelRow>
         </section>
       )}
 

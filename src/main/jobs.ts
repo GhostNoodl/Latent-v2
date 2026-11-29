@@ -250,9 +250,9 @@ export class JobService {
   }
   async withRuntimeMaintenance<T>(operation: () => Promise<T>, options: { allowRetainedJobs: boolean }): Promise<T> {
     if (this.disposed || this.maintenance || this.preparing)
-      throw new Error('Wait for the active queue preparation before runtime maintenance.');
+      throw new Error('Wait a moment, a picture is still being added to the queue.');
     if (!options.allowRetainedJobs && this.items.some(job => ['queued', 'running'].includes(job.status)))
-      throw new Error('Finish or cancel queued and running jobs before changing the runtime.');
+      throw new Error('Finish or cancel what’s in the queue before changing the engine.');
     this.maintenance = true;
     try {
       if (this.polling) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
@@ -281,10 +281,10 @@ export class JobService {
     });
   }
   async controlMapPath(recordId: string): Promise<string> {
-    if (!/^[a-f0-9]{32}$/.test(recordId)) throw new Error('Control-map image is unavailable.');
+    if (!/^[a-f0-9]{32}$/.test(recordId)) throw new Error('The control picture is missing.');
     const record = this.store.record(recordId);
     const map = record?.controlNet?.map;
-    if (!record || !map) throw new Error('Control-map image is unavailable or incomplete.');
+    if (!record || !map) throw new Error('The control picture is missing or broken.');
     const output = this.controlOutput({ id: record.jobId, draft: record.draft }, record);
     if (!output || map.nodeId !== output.nodeId) throw new Error('Control-map image has an invalid saved recipe.');
     const checked = await this.inspectControlMap(output, map.filename);
@@ -371,7 +371,7 @@ export class JobService {
   }
   private context(id: string) {
     const result = this.store.getState<ExecutionContext | null>(`execution:${id}`, null);
-    if (!result) throw new Error('This job is missing its saved generation recipe.');
+    if (!result) throw new Error('This picture’s saved settings are missing.');
     return result;
   }
   private saveContext(id: string, context: ExecutionContext) {
@@ -385,10 +385,10 @@ export class JobService {
   private async decodeVerifiedMask(mask: Awaited<ReturnType<SourceImageService['resolveMask']>>) {
     const bytes = await fs.readFile(mask.path);
     if (createHash('sha256').update(bytes).digest('hex') !== mask.mask.sha256)
-      throw new Error('The saved mask changed while preparing its generation recipe.');
+      throw new Error('The painted mask changed while getting ready. Try again.');
     const decoded = PNG.sync.read(bytes, { checkCRC: true });
     if (decoded.width !== mask.mask.width || decoded.height !== mask.mask.height)
-      throw new Error('The saved mask dimensions differ from its generation recipe.');
+      throw new Error('The painted mask is a different size than the picture. Paint it again.');
     return decoded;
   }
   private async request<T>(endpoint: string, body?: unknown): Promise<T> {
@@ -471,15 +471,13 @@ export class JobService {
       ? { ...parsed, loras: parsed.loras.filter(lora => !lora.off) }
       : parsed;
     if (this.ipAdapterService?.status().state === 'activating')
-      throw new Error('Wait for reference-tool activation to finish before queueing generation.');
+      throw new Error('Wait for the reference tool to finish setting up, then try again.');
     if (draft.autoFace && (draft.faceDetailer || draft.autoFaceParentRecordId || draft.qwenEdit || draft.upscale))
-      throw new Error(
-        'Automatic face refinement requires an image generation, without another face pass or standalone resize.',
-      );
+      throw new Error('Automatic face fix only works on new pictures, not on resizes or another face fix.');
     if (draft.autoFace && !['ready', 'detecting'].includes(this.faceDetailerService?.status().state ?? ''))
-      throw new Error('In Create, use Set up / update face detector below Automatically refine faces, then try again.');
+      throw new Error('Set up the face detector first (under Face fix in Create), then try again.');
     if (draft.autoFaceParentRecordId && !draft.faceDetailer)
-      throw new Error('Automatic face lineage requires a face refinement recipe.');
+      throw new Error('Automatic face fix is missing its settings. Try again.');
     const maxSide = draft.enhance ? enhanceMaxSide(Boolean(this.extraVram?.())) : ENHANCE_MAX_SIDE;
     if (Math.max(draft.width, draft.height) > maxSide)
       throw new Error(`Images can be up to ${maxSide} pixels per side${draft.enhance ? ' on this setup' : ''}.`);
@@ -502,7 +500,7 @@ export class JobService {
         'Face refinement requires baseline SDXL/Illustrious, 512 square working crops, batch 1, and no other image workflow.',
       );
     if (draft.faceDetailer && draft.faceDetailer.request.seed !== draft.seed)
-      throw new Error('Use the same base seed in the face request and its generation recipe.');
+      throw new Error('The face fix seed doesn’t match the picture. Try again.');
     if (
       draft.ipAdapter &&
       (draft.qwenEdit ||
@@ -537,7 +535,9 @@ export class JobService {
     if (draft.faceCharacters && !draft.faceDetailer)
       throw new Error('Character face settings only apply to a face fix.');
     if (draft.regionalPrompts?.frozen && !draft.regionalPrompts.settings.enabled)
-      throw new Error('Turn off regional prompting with a new layout, or restore the frozen regional recipe.');
+      throw new Error(
+        'These Characters settings don’t match the saved ones. Turn Characters off, or reuse the original settings.',
+      );
     if (
       draft.regionalPrompts?.settings.enabled &&
       (draft.imageInput || draft.controlNet || draft.upscale || draft.split || draft.ipAdapter)
@@ -546,7 +546,7 @@ export class JobService {
         'Characters work on pictures made from text. Turn off ControlNet, image inputs and Before/after.',
       );
     if (draft.regionalPrompts?.settings.enabled && !activeRegionalPromptRegions(draft.regionalPrompts.settings).length)
-      throw new Error('Write a prompt in at least one region with positive strength, or turn regional prompting off.');
+      throw new Error('Give at least one character a prompt, or turn Characters off.');
     if (draft.imageInput?.cropPlan && !draft.imageInput.crop)
       throw new Error(
         'The frozen crop recipe requires crop inpainting. Choose its original crop settings or start a new recipe.',
@@ -563,16 +563,15 @@ export class JobService {
         'Crop inpainting requires one source and mask, batch size 1, and cannot yet be combined with hires, standalone upscale or ControlNet.',
       );
     if (draft.variationOfRecordId && !this.store.record(draft.variationOfRecordId))
-      throw new Error('The original image for this variation is no longer in the studio history.');
+      throw new Error('The original picture for this variation was deleted.');
     if (draft.split && splitBlockedReason(draft)) throw new Error(splitBlockedReason(draft));
-    if (draft.upscale && draft.hiresFix)
-      throw new Error('Choose either standalone resize/enhancement or hires fix for this job.');
+    if (draft.upscale && draft.hiresFix) throw new Error('Pick either Enhance or hires fix, not both.');
     if (draft.upscale && (draft.imageInput?.mode !== 'img2img' || draft.batchSize !== 1))
       throw new Error(
         'Standalone resize/enhancement requires one selected source image in img2img mode and batch size 1.',
       );
     if (draft.controlNet && (draft.upscale || draft.hiresFix || draft.imageInput?.mode === 'inpaint'))
-      throw new Error('Initial Canny control cannot yet be combined with hires, inpainting or standalone upscale.');
+      throw new Error('Outline control can’t be mixed with hires fix, inpainting or Enhance yet.');
     let studioPlan: InpaintStudioPlan | undefined;
     if (draft.imageInput?.studio) {
       const input = draft.imageInput;
@@ -675,7 +674,7 @@ export class JobService {
         context.workflowVersion = SPLIT_WORKFLOW_VERSION;
       }
       if (draft.faceDetailer) {
-        if (!this.faceDetailerService) throw new Error('The reviewed face refinement service is unavailable.');
+        if (!this.faceDetailerService) throw new Error('Face fix isn’t ready. Restart Latent and try again.');
         const authoring = draft.faceDetailer;
         const seeds = faceSeeds(actualSeed, authoring.request.faceIds.length);
         const current = await this.faceDetailerService.createRefinementPlan(authoring.request, seeds);
@@ -686,7 +685,7 @@ export class JobService {
           );
         const detection = await this.faceDetailerService.getDetection(authoring.request.detectionId);
         if (draft.autoFaceParentRecordId && detection.source.originGenerationId !== draft.autoFaceParentRecordId)
-          throw new Error('The automatic face source differs from its parent image.');
+          throw new Error('The face fix picture doesn’t match the original. Try again.');
         const source = await this.sources.resolve(frozen.source.id);
         const masks: Record<string, string> = {};
         for (const pass of frozen.passes) {
@@ -706,7 +705,7 @@ export class JobService {
         context.workflowVersion = result.workflowVersion;
       }
       if (draft.ipAdapter) {
-        if (!this.ipAdapterService) throw new Error('The reviewed IP Adapter service is unavailable.');
+        if (!this.ipAdapterService) throw new Error('The reference tool isn’t ready. Restart Latent and try again.');
         const source = await this.sources.resolve(draft.ipAdapter.settings.sourceId);
         const assets = await this.ipAdapterService.verify();
         const result = augmentIPAdapterWorkflow(
@@ -751,13 +750,13 @@ export class JobService {
       const input = draft.imageInput;
       const source = await this.sources.resolve(input.sourceId);
       if (source.source.normalized.sha256 !== input.sourceSha256)
-        throw new Error('The selected source differs from this draft. Choose its original source again.');
+        throw new Error('The picture changed after it was picked. Pick it again.');
       const mask = input.mode === 'inpaint' && input.maskId ? await this.sources.resolveMask(input.maskId) : undefined;
       if (
         input.mode === 'inpaint' &&
         (!mask || mask.mask.sha256 !== input.maskSha256 || mask.mask.sourceId !== input.sourceId)
       )
-        throw new Error('Paint and save a mask for this exact source before inpainting.');
+        throw new Error('Paint the part you want to change first.');
       const decodedMask = mask ? await this.decodeVerifiedMask(mask) : undefined;
       if (decodedMask && !decodedMask.data.some((value, index) => index % 4 === 0 && value > 0))
         throw new Error('The mask is empty. Paint the area you want to change.');
@@ -765,7 +764,7 @@ export class JobService {
       const sourceFilename = path.relative(this.paths.inputs, source.normalizedPath).replaceAll('\\', '/');
       if (draft.upscale) {
         if (draft.upscale.mode === 'learned' && !this.upscaler)
-          throw new Error('The reviewed upscaler service is unavailable.');
+          throw new Error('The upscaler isn’t ready. Restart Latent and try again.');
         const asset = draft.upscale.mode === 'learned' ? await this.upscaler!.verify() : undefined;
         context.advancedImage = buildUpscaleWorkflow(
           {
@@ -833,10 +832,11 @@ export class JobService {
       }
     }
     if (draft.controlNet) {
-      if (!this.controlNetService) throw new Error('The reviewed ControlNet service is unavailable.');
+      if (!this.controlNetService)
+        throw new Error('Pose and outline control isn’t ready. Restart Latent and try again.');
       const source = await this.sources.resolve(draft.controlNet.sourceId);
       if (source.source.normalized.sha256 !== draft.controlNet.sourceSha256)
-        throw new Error('The selected control source differs from this draft. Choose its original source again.');
+        throw new Error('The control picture changed after it was picked. Pick it again.');
       const asset = await this.controlNetService.verify();
       const plan = augmentControlNetWorkflow(
         context.workflow,
@@ -916,9 +916,9 @@ export class JobService {
     if (draft.loras.length)
       throw new Error(`${definition.name} can't use SDXL LoRAs. Remove them from the LoRA list first.`);
     if (Math.max(draft.width, draft.height) > 2048) throw new Error('Images can be up to 2048 pixels per side.');
-    if (!this.imageModelAssets) throw new Error('Image model downloads are unavailable.');
+    if (!this.imageModelAssets) throw new Error('Model downloads aren’t ready. Restart Latent and try again.');
     if (draft.variationOfRecordId && !this.store.record(draft.variationOfRecordId))
-      throw new Error('The original image for this variation is no longer in the studio history.');
+      throw new Error('The original picture for this variation was deleted.');
     const engine = this.backend.status().version;
     if (engine && compareEngineVersions(engine, definition.minEngine) < 0)
       throw new Error(
@@ -974,9 +974,9 @@ export class JobService {
   private async prepareQwenEdit(input: QwenEditJobRequest): Promise<GenerationJob> {
     if (this.disposed) throw new Error('The generation queue is stopped.');
     if (this.ipAdapterService?.status().state === 'activating')
-      throw new Error('Wait for reference-tool activation to finish before queueing generation.');
+      throw new Error('Wait for the reference tool to finish setting up, then try again.');
     const request = qwenEditJobRequestSchema.parse(input);
-    if (!this.qwenEditAssets) throw new Error('The reviewed Qwen edit asset service is unavailable.');
+    if (!this.qwenEditAssets) throw new Error('Qwen Edit isn’t ready. Restart Latent and try again.');
     if (request.operation !== 'create' && (!request.sourceId || !request.sourceSha256))
       throw new Error('Choose an input image before editing.');
     if (
@@ -986,7 +986,7 @@ export class JobService {
       throw new Error('Create starts from text only.');
     const source = request.sourceId ? await this.sources.resolve(request.sourceId) : undefined;
     if (source && source.source.normalized.sha256 !== request.sourceSha256)
-      throw new Error('The selected Qwen source changed. Choose its original image again.');
+      throw new Error('The picture changed after it was picked. Pick it again.');
     const lineage = this.qwenLineage(request, source?.source.originGenerationId);
     const references = await Promise.all(
       (request.references ?? []).map(async ref => {
@@ -1108,16 +1108,16 @@ export class JobService {
   private qwenLineage(request: QwenEditJobRequest, originGenerationId?: string): QwenEditRecord['lineage'] {
     const { parentRecordId } = request.lineage;
     if (parentRecordId !== originGenerationId)
-      throw new Error('The Qwen edit parent must be the image from which this immutable source was imported.');
+      throw new Error('This edit’s original picture doesn’t match. Pick the picture again.');
     const parent = parentRecordId ? this.store.record(parentRecordId) : undefined;
-    if (parentRecordId && !parent) throw new Error('The original Qwen edit parent is no longer in studio history.');
+    if (parentRecordId && !parent) throw new Error('The original picture for this edit was deleted.');
     if (parent?.qwenEdit && parent.qwenEdit.lineage.conversationId !== request.lineage.conversationId)
       throw new Error(
         'Continuing a Qwen image requires its original conversation identity. A new branch may use a new branch ID.',
       );
     const previousVersion = parent?.qwenEdit?.lineage.version ?? 0;
     if (!Number.isSafeInteger(previousVersion) || previousVersion < 0 || previousVersion >= Number.MAX_SAFE_INTEGER)
-      throw new Error('The saved Qwen parent has an invalid version.');
+      throw new Error('The original picture for this edit is broken. Pick it again.');
     return { ...request.lineage, version: previousVersion + 1 };
   }
   async retry(id: string) {
@@ -1316,12 +1316,12 @@ export class JobService {
     if (context.imageInput) {
       const source = await this.sources.resolve(context.imageInput.source.id);
       if (source.source.normalized.sha256 !== context.imageInput.source.normalized.sha256)
-        throw new Error('The queued source image changed. Import it again as a new source.');
+        throw new Error('The picture changed after it was queued. Pick it again.');
       verifiedImage('LoadImage', source.normalizedPath);
       if (context.imageInput.mask) {
         const mask = await this.sources.resolveMask(context.imageInput.mask.id);
         if (mask.mask.sha256 !== context.imageInput.mask.sha256 || mask.mask.sourceId !== source.source.id)
-          throw new Error('The queued mask changed. Save a new mask before retrying.');
+          throw new Error('The painted mask changed after it was queued. Paint it again.');
         verifiedImage('LoadImageMask', mask.path);
         if (context.cropInpaint) {
           const frozen = cropInpaintPlanSchema.parse(context.cropInpaint);
@@ -1352,13 +1352,14 @@ export class JobService {
         source.source.normalized.sha256 !== context.controlNet.plan.settings.sourceSha256 ||
         source.source.normalized.sha256 !== context.controlNet.plan.source.normalized.sha256
       )
-        throw new Error('The queued control source changed. Import it again as a new source.');
+        throw new Error('The control picture changed after it was queued. Pick it again.');
       verifiedImage('LoadImage', source.normalizedPath);
-      if (!this.controlNetService) throw new Error('The reviewed ControlNet service is unavailable.');
+      if (!this.controlNetService)
+        throw new Error('Pose and outline control isn’t ready. Restart Latent and try again.');
       const actual = await this.controlNetService.verify();
       const expected = context.controlNet.plan.asset;
       if (actual.sha256 !== expected.sha256 || actual.filename !== expected.filename)
-        throw new Error('The reviewed ControlNet model changed after this job was queued.');
+        throw new Error('The control model file changed after this was queued. Try again.');
     }
     if (context.checkpoint || context.loras.length) await this.models.refresh();
     if (context.checkpoint || context.loras.length)
@@ -1373,7 +1374,7 @@ export class JobService {
     }
     if (context.faceDetailer) {
       const saved = this.frozenFaceRecipe(job, context);
-      if (!this.faceDetailerService) throw new Error('The reviewed face refinement service is unavailable.');
+      if (!this.faceDetailerService) throw new Error('Face fix isn’t ready. Restart Latent and try again.');
       const current = await this.faceDetailerService.createRefinementPlan(
         job.draft.faceDetailer!.request,
         saved.plan.passes.map(pass => pass.seed),
@@ -1385,7 +1386,7 @@ export class JobService {
         JSON.stringify(receipt) !== JSON.stringify(saved.detection) ||
         JSON.stringify(source.source) !== JSON.stringify(saved.source)
       )
-        throw new Error('The queued face detection, source or masks changed. Restore the original recipe.');
+        throw new Error('The face fix picture changed after it was queued. Try again.');
       verifiedImage('LoadImage', source.normalizedPath);
       const maskFilenames: Record<string, string> = {};
       for (const pass of saved.plan.passes) {
@@ -1397,7 +1398,7 @@ export class JobService {
       const resolvedDraft = { ...job.draft, prompt: prepared.prompt, negativePrompt: prepared.negativePrompt };
       const assets = [context.checkpoint!, ...context.loras];
       if (resolvePrompt(resolvedDraft, assets) !== context.resolvedPrompt)
-        throw new Error('The queued face prompts differ from their frozen recipe.');
+        throw new Error('The face prompts changed after this was queued. Try again.');
       validateFrozenFaceRefinementWorkflow(
         context.workflow,
         buildWorkflow(resolvedDraft, assets, job.actualSeed, job.id),
@@ -1411,10 +1412,10 @@ export class JobService {
     }
     if (context.ipAdapter) {
       const frozen = this.frozenIPAdapterPlan(job, context);
-      if (!this.ipAdapterService) throw new Error('The reviewed IP Adapter service is unavailable.');
+      if (!this.ipAdapterService) throw new Error('The reference tool isn’t ready. Restart Latent and try again.');
       const source = await this.sources.resolve(frozen.source.id);
       if (JSON.stringify(source.source) !== JSON.stringify(context.ipAdapterSource))
-        throw new Error('The queued IP Adapter reference changed. Restore its original source before retrying.');
+        throw new Error('The reference picture changed after it was queued. Pick it again.');
       verifiedImage('LoadImage', source.normalizedPath);
       const assets = await this.ipAdapterService.verify();
       const prepared = await prepareDynamicPromptDraft(job.draft, job.actualSeed);
@@ -1498,18 +1499,18 @@ export class JobService {
         );
     }
     if (context.advancedImage?.upscaler) {
-      if (!this.upscaler) throw new Error('The reviewed upscaler service is unavailable.');
+      if (!this.upscaler) throw new Error('The upscaler isn’t ready. Restart Latent and try again.');
       const actual = await this.upscaler.verify();
       const expected = context.advancedImage.upscaler;
       if (actual.sha256 !== expected.sha256 || actual.filename !== expected.filename)
-        throw new Error('The reviewed upscaler changed after this job was queued.');
+        throw new Error('The upscaler file changed after this was queued. Try again.');
     }
     const objects =
       await this.request<
         Record<string, { input?: { required?: Record<string, unknown[]>; optional?: Record<string, unknown[]> } }>
       >('/object_info');
     if (context.qwenEdit) {
-      if (!this.qwenEditAssets) throw new Error('The reviewed Qwen edit asset service is unavailable.');
+      if (!this.qwenEditAssets) throw new Error('Qwen Edit isn’t ready. Restart Latent and try again.');
       const expected = this.frozenQwenPlan(job, context);
       const current = await this.qwenEditAssets.verify(expected.settings.profile);
       if (
@@ -1517,7 +1518,7 @@ export class JobService {
           ([role, asset]) => current.assets[role as keyof typeof current.assets]?.sha256 !== asset.sha256,
         )
       )
-        throw new Error('The Qwen assets changed after this edit was queued.');
+        throw new Error('Qwen Edit’s files changed after this was queued. Try again.');
       if (expected.source) {
         const source = await this.sources.resolve(expected.source.id);
         if (
@@ -1525,7 +1526,7 @@ export class JobService {
           path.relative(this.paths.inputs, source.normalizedPath).replaceAll('\\', '/') !==
             expected.workflow['4'].inputs.image
         )
-          throw new Error('The queued Qwen source differs from its frozen edit recipe.');
+          throw new Error('The picture changed after it was queued. Pick it again.');
       }
       if (expected.area) {
         const mask = await this.sources.resolveMask(expected.area.maskId);
@@ -1543,7 +1544,7 @@ export class JobService {
           actual.source.normalized.sha256 !== ref.source.normalized.sha256 ||
           path.relative(this.paths.inputs, actual.normalizedPath).replaceAll('\\', '/') !== ref.filename
         )
-          throw new Error('A queued Qwen reference changed.');
+          throw new Error('A reference picture changed after it was queued. Pick it again.');
         verifiedImage('LoadImage', actual.normalizedPath);
       }
       const bound = bindQwenEditWorkflow(expected, objects);
@@ -1551,7 +1552,7 @@ export class JobService {
       context.workflow = bound.workflow;
     }
     if (context.imageModel) {
-      if (!this.imageModelAssets) throw new Error('Image model downloads are unavailable.');
+      if (!this.imageModelAssets) throw new Error('Model downloads aren’t ready. Restart Latent and try again.');
       validateImageModelBundle(context.imageModel);
       const current = await this.imageModelAssets.verify(context.imageModel.id);
       if (
@@ -1559,7 +1560,7 @@ export class JobService {
           role => current.files[role].sha256 !== context.imageModel!.files[role].sha256,
         )
       )
-        throw new Error('The image model files changed after this job was queued.');
+        throw new Error('The model files changed after this was queued. Try again.');
       const missing = imageModelNodes(context.imageModel.id).find(name => !objects[name]);
       if (missing)
         throw new Error(
@@ -1700,7 +1701,7 @@ export class JobService {
         else if (this.backend.getRuntimeIdentity) {
           const identity = this.backend.getRuntimeIdentity();
           if (!identity)
-            throw new Error('The engine has no verified runtime identity. Restart it before submitting this job.');
+            throw new Error('The engine didn’t finish its startup check. Restart it in Settings and try again.');
           (context as ExecutionContext).runtimeIdentity = runtimeIdentitySchema.parse(structuredClone(identity));
         }
       } catch (error) {
