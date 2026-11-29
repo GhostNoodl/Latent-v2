@@ -27,7 +27,7 @@ export function TelegramRemote({ status, run, busy }: { status: TelegramStatus; 
           <h2>Telegram</h2>
           <p>
             Send prompts to your own Telegram bot and get images back. Everything runs on this PC and no ports need
-            opening. Send /help to the bot to see what it can do.
+            opening. Send /menu to the bot to see what it can do.
           </p>
         </div>
         <span className="badge">

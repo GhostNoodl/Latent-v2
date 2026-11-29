@@ -31,23 +31,28 @@ import {
   VIDEO_SIZES,
   type TelegramVideoOverrides,
 } from './telegram-video';
-import { SAMPLERS, SCHEDULERS } from '../shared/defaults';
-import { IMAGE_MODEL_IDS, IMAGE_MODELS, type ImageModelId } from '../shared/image-models';
+import { IMAGE_MODEL_IDS, type ImageModelId } from '../shared/image-models';
 import { telegramSettingsSchema, type TelegramSettings, type TelegramStatus } from '../shared/telegram-types';
 import type { StudioStore } from './store';
 import {
+  describeRecord,
+  isScreen,
+  progressBar,
+  screen,
+  screenAfter,
+  setupLines,
+  type Button,
+  type Screen,
+  type ScreenName,
+} from './telegram-screens';
+import {
   applySetting,
-  bestFor,
-  describeSettings,
+  telegramDraft,
   isCreateImage,
   settingsFromRecord,
   effectiveDraft,
   isSettingKey,
   loraList,
-  modelChoices,
-  modelName,
-  POPULAR_SAMPLERS,
-  sizeChoices,
   splitPromptFlags,
   type ControlContext,
   type SettingKey,
@@ -129,7 +134,7 @@ interface TelegramMessage {
 interface TelegramCallback {
   id: string;
   from: TelegramUser;
-  message?: { chat: TelegramChat };
+  message?: { message_id?: number; chat: TelegramChat };
   data?: string;
 }
 interface TelegramUpdate {
@@ -140,6 +145,12 @@ interface TelegramUpdate {
 interface RemoteJob {
   chatId: number;
   prompt: string;
+  /** What kind of job, for the live status wording. */
+  kind?: 'image' | 'edit' | 'enhance' | 'video';
+  /** "Alpha XL · 832×1216 · 28 steps", shown under the progress bar. */
+  summary?: string;
+  /** The live status message that tracks this job, edited as it moves along. */
+  status?: number;
   /** The image finished; its automatic face fix is still on the way. */
   waitingFaces?: boolean;
   /** Sending failed; try again at `at` (ms), skipping the `sent` pictures that already went out. */
@@ -155,7 +166,14 @@ interface ChatState {
   /** SDXL tweaks put aside while this chat uses a newer model. */
   classic?: TelegramOverrides;
 }
-type Button = { text: string; callback_data: string };
+type Sent = { message_id?: number };
+type Reply = (text: string, buttons?: Button[][]) => Promise<Sent | undefined>;
+/** A picture the bot asked about ("what should change?"), waiting for the user's answer. */
+interface Ask {
+  kind: 'edit' | 'video';
+  recordId?: string;
+  fileId?: string;
+}
 
 const SETTINGS_STATE = 'telegram.settings.v1';
 const TOKEN_STATE = 'telegram.encrypted-token.v1';
@@ -165,6 +183,13 @@ const CHATS_STATE = 'telegram.chats.v1';
 /** Which studio image each sent photo is, so replies and Enhance taps find it again. */
 const SENT_STATE = 'telegram.sent.v1';
 const SENT_KEPT = 300;
+/** Photos people sent without a caption, so the buttons under the bot's answer can find them. */
+const PHOTOS_STATE = 'telegram.photos.v1';
+/** "What should change?" questions, so the answer to one knows which picture it's about. */
+const ASKS_STATE = 'telegram.asks.v1';
+const ASKS_KEPT = 100;
+/** Telegram allows about one edit a second per chat; this keeps progress well under that. */
+const STATUS_EVERY_MS = 3500;
 /** Jobs that came from Telegram, so /last skips them and finds the last image made on the PC. */
 const REMOTE_IDS_STATE = 'telegram.job-ids.v1';
 const REMOTE_IDS_KEPT = 500;
@@ -186,51 +211,66 @@ const storedTokenSchema = z
   .strict();
 const DEFAULT_SETTINGS: TelegramSettings = { enabled: false, allowedUserIds: [] };
 const HELP = [
-  'Send me a prompt and I’ll make it on your PC. You start with the studio’s Create settings and can change anything below just for this chat.',
+  'Send me a prompt and I’ll make it on your PC.',
   '',
-  'Making images',
-  '/gen <prompt> - same as just sending a prompt',
-  '/again - run your last prompt again with a new seed',
-  '/prompts - your saved prompts, tap one to make it',
-  '/queue - what is waiting or running',
-  '/cancel - cancel your latest image',
+  '/menu - model, size, LoRAs and the rest, as buttons',
+  '/again - last prompt, new seed',
+  '/video <what happens> - make a clip',
+  '/last - use the settings from your last picture on the PC',
   '',
-  'Settings (send without a value to see choices)',
-  '/settings - show everything',
-  '/model - pick a model, SDXL or one of the newer ones',
-  '/loras - list LoRAs; /lora <name> [weight], /lora off <name>, /lora on <name>, /lora remove <name>, /lora clear',
-  '/size 832x1216 or /size portrait',
+  'Reply to any picture to change it, like: make it night time.',
+  'Quick one-off tweaks go after the prompt: a fox in the snow --steps 35 --size portrait',
+  '',
+  '/commands lists everything you can type.',
+].join('\n');
+const COMMANDS = [
+  'Making pictures',
+  '/gen <prompt> - same as just sending the prompt',
+  '/again - last prompt, new seed',
+  '/prompts - your saved prompts',
+  '/queue - what’s waiting or running',
+  '/cancel - stop your latest one',
+  '',
+  'Settings (send one by itself to get buttons)',
+  '/menu - everything as buttons',
+  '/model · /size 832x1216 · /loras',
+  '/lora <name> [weight] · /lora off|on|remove <name> · /lora clear',
   '/steps 30 · /cfg 6.5 · /seed 1234 or random · /batch 1-4',
-  '/sampler · /scheduler',
+  '/sampler · /scheduler · /preset',
   '/neg <negative prompt> or /neg off',
   '/hires on [scale] [denoise] or off',
   '/faces on [illustrated|anime|photographic] [strength] or off',
-  '/triggers on|off - add LoRA trigger words automatically',
-  '/preset - load one of the studio’s saved presets',
-  '/last - copy the settings from the last image you made on the PC',
-  '/reset - go back to the studio’s Create settings',
+  '/triggers on|off - add LoRA trigger words for you',
+  '/last - use the settings from your last picture on the PC',
+  '/reset - match the PC’s Create settings again',
   '',
-  'Editing',
-  'Reply to any picture with what to change, like: make it night time',
-  'Or send a photo with the change as its caption',
-  'Tap ✨ Enhance under a picture to upscale and refine it',
+  'Pictures',
+  'Reply to a picture with what to change, or send a photo with the change as its caption.',
+  'Buttons under each picture: again, enhance, change, animate, and the settings it used.',
   '',
   'Video',
-  '/video <what happens> - make a clip',
-  '/video by itself - pick quality, length and shape',
-  'Animate a picture: send it, or reply to one, with /video <what happens>',
-  'One-off changes: a wave rolling in --length 8 --quality better --size tall',
-  '/videoreset - go back to the Video page settings',
+  '/video <what happens> · /video by itself for quality, length and shape',
+  'Animate a picture: reply to it with /video <what happens>',
+  '/videoreset - match the Video page again',
   '',
-  'Newer models (Anima, Z-Image and friends) pick their best settings for you and make images from text only, so LoRAs, hires fix and face fix sit out.',
+  'Tweaks inside a prompt: a fox in the snow --size landscape --steps 35 --seed 7',
+  'Wildcards work too: a __species__ in {spring|winter} · {2$$__colors__} · {3::cat|dog}',
   '',
-  'One-off changes work inside a prompt too:',
-  'a fox in the snow --size landscape --steps 35 --seed 7',
-  'Wildcards work as well: a __species__ in {spring|winter}',
-  'Pick a few: {2$$__colors__} · weigh one: {3::cat|dog}',
+  'Newer models (Anima, Z-Image and friends) pick their own best settings and skip LoRAs, hires fix and face fix.',
   '',
   '/status - is the engine running? · /id - your Telegram user ID',
 ].join('\n');
+/** The short list Telegram shows when you type "/". */
+const MENU_COMMANDS = [
+  { command: 'menu', description: 'Settings and everything else' },
+  { command: 'again', description: 'Last prompt, new seed' },
+  { command: 'video', description: 'Make a clip' },
+  { command: 'prompts', description: 'Your saved prompts' },
+  { command: 'queue', description: 'What’s waiting or running' },
+  { command: 'cancel', description: 'Stop your latest one' },
+  { command: 'last', description: 'Use your last PC picture’s settings' },
+  { command: 'help', description: 'How this works' },
+];
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 const hasPicture = (value: TelegramMessage | undefined): boolean =>
@@ -258,6 +298,9 @@ export class TelegramBotService {
   private disposed = false;
   /** Jobs being sent right now, so a repeated finish or a sweep never sends them twice. */
   private delivering = new Set<string>();
+  /** What each live status message says right now, and when it last changed. */
+  private shown = new Map<string, { text: string; at: number }>();
+  private refreshing = false;
   constructor(private ports: TelegramBotPorts) {}
 
   settings(): TelegramSettings {
@@ -300,7 +343,10 @@ export class TelegramBotService {
   }
   start() {
     // Face fixes finish as separate jobs after their image; check on them until they land.
-    this.sweepTimer ??= setInterval(() => void this.sweep(), 3000);
+    this.sweepTimer ??= setInterval(() => {
+      void this.sweep();
+      void this.refresh();
+    }, 3000);
     void this.restart();
   }
   async dispose() {
@@ -463,6 +509,8 @@ export class TelegramBotService {
           this.botUsername = me.username;
           // Long polling and a webhook cannot both be active for one bot.
           await this.call(token, 'deleteWebhook', {}, signal);
+          // The short list Telegram shows on "/". Nice to have, so a failure is ignored.
+          await this.call(token, 'setMyCommands', { commands: MENU_COMMANDS }, signal).catch(() => undefined);
           this.setState('online', `Listening as @${me.username ?? 'your bot'}.`);
         }
         const offset = this.ports.store.getState<number>(OFFSET_STATE, 0);
@@ -509,17 +557,54 @@ export class TelegramBotService {
     text: string,
     signal = new AbortController().signal,
     buttons?: Button[][],
-  ) {
-    await this.call(
+    extra?: Record<string, unknown>,
+  ): Promise<Sent | undefined> {
+    return this.call<Sent>(
       token,
       'sendMessage',
       {
         chat_id: chatId,
         text: text.slice(0, 4000),
         ...(buttons?.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
+        ...extra,
       },
       signal,
     );
+  }
+  /** Changes a message the bot sent. False when Telegram won't (too old, or it's a picture). */
+  private async editText(
+    token: string,
+    chatId: number,
+    messageId: number,
+    text: string,
+    buttons: Button[][] | undefined,
+    signal: AbortSignal,
+  ) {
+    try {
+      await this.call(
+        token,
+        'editMessageText',
+        {
+          chat_id: chatId,
+          message_id: messageId,
+          text: text.slice(0, 4000),
+          reply_markup: { inline_keyboard: buttons ?? [] },
+        },
+        signal,
+      );
+      return true;
+    } catch (error) {
+      if (!(error instanceof TelegramApiError)) throw error;
+      // Tapping the button that's already picked changes nothing, and that's fine.
+      if (/not modified/i.test(error.message)) return true;
+      if (error.code === 400) return false;
+      throw error;
+    }
+  }
+  /** Shows a menu screen in the message that was tapped, or as a new message when there isn't one. */
+  private async show(token: string, chatId: number, messageId: number | undefined, view: Screen, signal: AbortSignal) {
+    if (messageId && (await this.editText(token, chatId, messageId, view.text, view.buttons, signal))) return;
+    await this.send(token, chatId, view.text, signal, view.buttons);
   }
   private allowed(from: TelegramUser | undefined, chat: TelegramChat | undefined) {
     return Boolean(from && chat?.type === 'private' && this.settings().allowedUserIds.includes(String(from.id)));
@@ -549,105 +634,286 @@ export class TelegramBotService {
         );
       return;
     }
-    const reply = (value: string, buttons?: Button[][]) => this.send(token, chatId, value, signal, buttons);
+    const reply: Reply = (value, buttons) => this.send(token, chatId, value, signal, buttons);
+    const menu = (name: ScreenName | 'prompts' | 'video' | 'queue') => {
+      const [text, buttons] = this.renderArgs(chatId, name);
+      return this.send(token, chatId, text, signal, buttons);
+    };
+    // An answer to "what should change?" or "what should happen?" under a picture.
+    const ask = incoming.reply_to_message ? this.asked(chatId, incoming.reply_to_message.message_id) : undefined;
+    if (ask && !picture && (command === undefined || command === 'video' || command === 'edit')) {
+      if (!args) return reply(ask.kind === 'edit' ? 'Tell me what to change.' : 'Tell me what should happen.');
+      const source = () => this.askSource(token, chatId, ask, signal);
+      return ask.kind === 'video' || command === 'video'
+        ? this.video(chatId, args, reply, source)
+        : this.edit(chatId, args, source, reply);
+    }
     const source = picture ? () => this.pictureSource(token, chatId, picture, signal) : undefined;
-    if (command === 'video' || command === 'vid') return this.video(chatId, args, reply, source);
+    if (command === 'video' || command === 'vid') {
+      if (!args && !source) return menu('video');
+      return this.video(chatId, args, reply, source);
+    }
     if (command === 'videoreset') {
       const { video: _video, ...rest } = this.chat(chatId);
       this.saveChat(chatId, rest);
       return reply('Back to the Video page settings.');
     }
     if (source && (command === undefined || command === 'edit')) {
-      if (!args)
-        return reply(
-          'Nice picture! Reply to it with what to change (like: make it night time), or with /video <what happens> to animate it.',
-        );
+      if (!args) {
+        // A photo with no caption: ask what to do with it.
+        const file = picture === incoming ? this.bestFile(incoming) : undefined;
+        const sent = await reply('Nice! What should I do with it?', [
+          [
+            { text: '✏️ Change something', callback_data: 'ask:edit' },
+            { text: '🎬 Animate it', callback_data: 'ask:vid' },
+          ],
+        ]);
+        if (file && sent?.message_id) this.rememberPhoto(chatId, sent.message_id, file);
+        return;
+      }
       return this.edit(chatId, args, source, reply);
     }
     if (command === 'edit')
       return reply('Reply to a picture with what to change, or send a photo with the change as its caption.');
     switch (command) {
       case 'start':
+        await reply(HELP);
+        return menu('home');
+      case 'menu':
+      case 'settings':
+        return menu('home');
       case 'help':
         return reply(HELP);
+      case 'commands':
+        return reply(COMMANDS);
       case 'id':
         return reply(`Your Telegram user ID is ${from}.`);
       case 'status':
-        return reply(this.statusText());
+        return reply(this.engineText());
       case 'queue':
-        return reply(this.queueText(chatId));
+        return menu('queue');
       case 'cancel':
         return this.cancelLatest(chatId, reply);
-      case 'settings':
-        return reply(describeSettings(this.context(), this.chat(chatId).overrides));
       case 'reset':
         this.saveChat(chatId, { ...this.chat(chatId), overrides: {}, classic: undefined });
-        return reply("Back to the studio's Create settings.");
+        return reply('Back to the PC’s Create settings.');
       case 'again': {
         const last = this.chat(chatId).lastPrompt;
-        return last ? this.generate(chatId, last, reply) : reply('There is no earlier prompt yet. Send one first.');
+        return last ? this.generate(chatId, last, reply) : reply('There’s no earlier prompt yet. Send one first.');
       }
       case 'gen':
       case undefined:
         return this.generate(chatId, args, reply);
       case 'loras':
-        return reply(this.loraText(chatId));
       case 'models':
-        return this.choices(chatId, 'model', reply);
+        return menu(command === 'loras' ? 'loras' : 'model');
       case 'last':
       case 'pc':
         return this.useLast(chatId, reply);
       case 'prompts':
       case 'prompt':
-        return args ? this.savedPrompt(chatId, args, reply) : this.promptList(reply);
+        return args ? this.savedPrompt(chatId, args, reply) : menu('prompts');
     }
     if (isSettingKey(command)) {
-      if (!args) return this.choices(chatId, command, reply);
+      if (!args) return menu(this.screenFor(command));
       return this.change(chatId, command, args).then(reply, error => reply(message(error)));
     }
-    return reply(`I don't know /${command}. Send /help for everything I can do.`);
+    return reply(`I don’t know /${command}. Send /menu for buttons, or /commands for everything you can type.`);
+  }
+  /** Which menu a bare /<setting> opens. */
+  private screenFor(key: SettingKey): ScreenName {
+    if (key === 'model' || key === 'size' || key === 'sampler' || key === 'scheduler' || key === 'preset') return key;
+    if (key === 'lora') return 'loras';
+    return 'more';
   }
   private async handleButton(token: string, query: TelegramCallback, signal: AbortSignal) {
     const chat = query.message?.chat;
     if (!chat || !this.allowed(query.from, chat)) return;
-    const enhance = /^enh:([a-f0-9]{32})$/.exec(query.data ?? '');
-    if (enhance) {
-      await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id }, signal);
-      return this.enhance(chat.id, enhance[1], value => this.send(token, chat.id, value, signal));
-    }
-    const video = /^vid:([a-z]+):(.{1,20})$/.exec(query.data ?? '');
-    if (video && isVideoKey(video[1])) {
-      let text: string;
-      try {
-        text = this.changeVideo(chat.id, video[1], video[2]);
-      } catch (error) {
-        text = message(error);
+    const chatId = chat.id;
+    const messageId = query.message?.message_id;
+    const data = query.data ?? '';
+    let answered = false;
+    const answer = async (text?: string) => {
+      if (answered) return;
+      answered = true;
+      await this.call(
+        token,
+        'answerCallbackQuery',
+        { callback_query_id: query.id, ...(text ? { text: text.slice(0, 190) } : {}) },
+        signal,
+      ).catch(() => undefined);
+    };
+    const post: Reply = (text, buttons) => this.send(token, chatId, text, signal, buttons);
+    const open = (name: ScreenName | 'prompts' | 'video' | 'queue', page?: number) => {
+      const [text, buttons] = this.renderArgs(chatId, name, page);
+      return this.show(token, chatId, messageId, { text, buttons: buttons ?? [] }, signal);
+    };
+    try {
+      if (data === 'noop') return await answer();
+      const nav = /^m:([a-z]+)(?::(\d{1,3}))?$/.exec(data);
+      if (nav && (isScreen(nav[1]) || ['prompts', 'video', 'queue'].includes(nav[1]))) {
+        await answer();
+        return await open(nav[1] as ScreenName, nav[2] ? Number(nav[2]) : undefined);
       }
-      await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id, text: text.slice(0, 190) }, signal);
-      return this.send(token, chat.id, text, signal);
-    }
-    if (query.data === 'last:prompt') {
-      await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id }, signal);
-      const prompt = this.lastPcImage()?.draft.prompt.trim();
-      const send = (value: string) => this.send(token, chat.id, value, signal);
-      return prompt ? this.generate(chat.id, prompt, send) : send('That image has no prompt to reuse.');
-    }
-    const saved = /^prompt:(\d{1,3})$/.exec(query.data ?? '');
-    if (saved) {
-      await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id }, signal);
-      return this.savedPrompt(chat.id, saved[1], value => this.send(token, chat.id, value, signal));
-    }
-    const match = /^set:([a-z]+):(.{1,40})$/.exec(query.data ?? '');
-    let text: string;
-    if (!match || !isSettingKey(match[1])) text = 'That button has expired.';
-    else
-      try {
-        text = await this.change(chat.id, match[1], match[2]);
-      } catch (error) {
-        text = message(error);
+      if (data === 'do:reset') {
+        this.saveChat(chatId, { ...this.chat(chatId), overrides: {}, classic: undefined });
+        await answer('Matching the PC again.');
+        return await open('home');
       }
-    await this.call(token, 'answerCallbackQuery', { callback_query_id: query.id, text: text.slice(0, 190) }, signal);
-    await this.send(token, chat.id, text, signal);
+      const setting = /^set:([a-z]+):(.{1,40})$/.exec(data);
+      if (setting && isSettingKey(setting[1])) {
+        const key = setting[1];
+        try {
+          await answer(await this.change(chatId, key, setting[2]));
+        } catch (error) {
+          await answer(message(error));
+        }
+        return await open(screenAfter(key));
+      }
+      const lora = /^lora:(t|w):(\d{1,4})(?::(-?\d+(?:\.\d+)?))?$/.exec(data);
+      if (lora) {
+        const index = Number(lora[2]);
+        const page = Math.floor((index - 1) / 8) + 1;
+        try {
+          if (lora[1] === 'w') await answer(await this.change(chatId, 'lora', `${index} ${lora[3] ?? 1}`));
+          else {
+            const ctx = this.context(chatId);
+            const target = loraList(ctx.models)[index - 1];
+            const active = effectiveDraft(ctx.studio, this.chat(chatId).overrides, '').loras.find(
+              item => item.modelId === target?.id,
+            );
+            await answer(
+              await this.change(
+                chatId,
+                'lora',
+                active && !active.off ? `off ${index}` : active ? `on ${index}` : `${index}`,
+              ),
+            );
+          }
+        } catch (error) {
+          await answer(message(error));
+        }
+        return await open('loras', page);
+      }
+      const video = /^vid:([a-z]+):(.{1,20})$/.exec(data);
+      if (video && isVideoKey(video[1])) {
+        let text: string;
+        try {
+          text = this.changeVideo(chatId, video[1], video[2]);
+        } catch (error) {
+          text = message(error);
+        }
+        await answer(text);
+        return await open('video');
+      }
+      const cancel = /^cancel:([\w-]{1,60})$/.exec(data);
+      if (cancel) {
+        const job = this.mine(chatId).find(item => item.id === cancel[1]);
+        if (!job) {
+          await answer('That one’s already done.');
+          return await open('queue');
+        }
+        await this.ports.cancel(job.id);
+        await answer('Cancelling it.');
+        // From the queue list, show the list again; a status message updates by itself.
+        if (messageId && this.remoteJobs()[job.id]?.status !== messageId) return await open('queue');
+        return;
+      }
+      if (data === 'last:prompt') {
+        await answer();
+        const prompt = this.lastPcImage()?.draft.prompt.trim();
+        return await (prompt ? this.generate(chatId, prompt, post) : post('That picture has no prompt to reuse.'));
+      }
+      const saved = /^prompt:(\d{1,3})$/.exec(data);
+      if (saved) {
+        await answer();
+        return await this.savedPrompt(chatId, saved[1], post);
+      }
+      const picked = /^(again|enh|info|use|file):([a-f0-9]{32})$/.exec(data);
+      if (picked) {
+        const [, action, recordId] = picked;
+        if (action === 'file') {
+          const record = this.ports.record?.(recordId);
+          if (!record) return await answer('That picture isn’t on the PC anymore.');
+          await answer('Sending the full file.');
+          return await this.sendFile(token, chatId, record, messageId, signal);
+        }
+        if (action === 'enh') {
+          await answer();
+          return await this.enhance(chatId, recordId, post);
+        }
+        if (action === 'again') {
+          await answer();
+          return await this.again(chatId, recordId, post);
+        }
+        if (action === 'info') {
+          await answer();
+          const record = this.ports.record?.(recordId);
+          if (!record) return await post('That picture isn’t on the PC anymore.');
+          return await post(describeRecord(this.context(chatId), record), [
+            [
+              { text: 'Use these settings', callback_data: `use:${recordId}` },
+              ...(isCreateImage(record) ? [{ text: '🔁 Again', callback_data: `again:${recordId}` }] : []),
+            ],
+          ]);
+        }
+        const record = this.ports.record?.(recordId);
+        if (!record?.draft) return await answer('That picture isn’t on the PC anymore.');
+        try {
+          const result = settingsFromRecord(this.context(chatId), record, 'that picture');
+          const next: ChatState = { ...this.chat(chatId), overrides: result.overrides };
+          delete next.classic;
+          this.saveChat(chatId, next);
+          await answer('Using those settings now.');
+        } catch (error) {
+          return await answer(message(error));
+        }
+        return await open('home');
+      }
+      const ask = /^ask:(edit|vid)$/.exec(data);
+      if (ask && messageId) {
+        const recordId = this.sentRecord(chatId, messageId);
+        const fileId = recordId ? undefined : this.photo(chatId, messageId);
+        if (!recordId && !fileId) return await answer('I lost track of that picture. Reply to it instead.');
+        await answer();
+        const kind = ask[1] === 'edit' ? 'edit' : 'video';
+        const sent = await this.send(
+          token,
+          chatId,
+          kind === 'edit' ? 'What should change?' : 'What should happen in the clip?',
+          signal,
+          undefined,
+          {
+            reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+            reply_markup: {
+              force_reply: true,
+              input_field_placeholder: kind === 'edit' ? 'make it night time' : 'she turns and smiles',
+            },
+          },
+        );
+        if (sent?.message_id) this.rememberAsk(chatId, sent.message_id, { kind, recordId, fileId });
+        return;
+      }
+      await answer('That button has expired.');
+    } finally {
+      await answer();
+    }
+  }
+  /** The text and buttons of a menu screen, ready to send. */
+  private renderArgs(
+    chatId: number,
+    name: ScreenName | 'prompts' | 'video' | 'queue',
+    page?: number,
+  ): [string, Button[][] | undefined] {
+    const view =
+      name === 'prompts'
+        ? this.promptScreen(page)
+        : name === 'video'
+          ? this.videoScreen(chatId)
+          : name === 'queue'
+            ? this.queueScreen(chatId)
+            : screen(name, { ctx: this.context(chatId), overrides: this.chat(chatId).overrides, page });
+    return [view.text, view.buttons];
   }
   private context(chatId?: number): ControlContext {
     const ready = new Set(this.ports.imageModels?.() ?? []);
@@ -673,134 +939,93 @@ export class TelegramBotService {
   private savedPrompts() {
     return (this.ports.savedPrompts?.() ?? []).filter(item => item.text.trim());
   }
-  private promptList(reply: (text: string, buttons?: Button[][]) => Promise<void>) {
+  private promptScreen(page = 1): Screen {
     const prompts = this.savedPrompts();
-    if (!prompts.length) return reply('No saved prompts yet. Save some beside the prompt box in Create.');
+    const back = [{ text: '‹ Back', callback_data: 'm:home' }];
+    if (!prompts.length)
+      return { text: 'No saved prompts yet. Save some beside the prompt box in Create.', buttons: [back] };
     const short = (text: string, max: number) => (text.length > max ? `${text.slice(0, max - 1)}…` : text);
-    return reply(
-      `${prompts.map((item, index) => `${index + 1}. ${short(item.text, 160)}`).join('\n')}\n\nTap one to make it, or send /prompts <number>.`,
-      prompts.slice(0, 30).map((item, index) => [{ text: short(item.text, 40), callback_data: `prompt:${index + 1}` }]),
-    );
+    const pages = Math.ceil(prompts.length / 8);
+    const current = Math.min(Math.max(1, page), pages);
+    const start = (current - 1) * 8;
+    const shown = prompts.slice(start, start + 8);
+    const nav: Button[] = [];
+    if (pages > 1) {
+      if (current > 1) nav.push({ text: '‹', callback_data: `m:prompts:${current - 1}` });
+      nav.push({ text: `${current} / ${pages}`, callback_data: 'noop' });
+      if (current < pages) nav.push({ text: '›', callback_data: `m:prompts:${current + 1}` });
+    }
+    return {
+      text: `${shown.map((item, index) => `${start + index + 1}. ${short(item.text, 160)}`).join('\n')}\n\nTap one to make it.`,
+      buttons: [
+        ...shown.map((item, index) => [
+          { text: `${start + index + 1}. ${short(item.text, 36)}`, callback_data: `prompt:${start + index + 1}` },
+        ]),
+        ...(nav.length ? [nav] : []),
+        back,
+      ],
+    };
   }
-  private savedPrompt(chatId: number, choice: string, reply: (text: string) => Promise<void>) {
+  private savedPrompt(chatId: number, choice: string, reply: Reply) {
     const prompts = this.savedPrompts();
     const index = /^\d+$/.test(choice.trim()) ? Number(choice.trim()) - 1 : -1;
     const item = prompts[index];
     if (!item) return reply(prompts.length ? `Pick a number from 1 to ${prompts.length}.` : 'No saved prompts yet.');
     return this.generate(chatId, item.text, reply);
   }
-  /** Lists the options for a setting, as buttons where a tap is enough. */
-  private async choices(chatId: number, key: SettingKey, reply: (text: string, buttons?: Button[][]) => Promise<void>) {
-    const ctx = this.context(chatId);
-    const draft = effectiveDraft(ctx.studio, this.chat(chatId).overrides, '');
-    const button = (text: string, arg: string | number): Button => ({ text, callback_data: `set:${key}:${arg}` });
-    const rows = (buttons: Button[], width: number) =>
-      Array.from({ length: Math.ceil(buttons.length / width) }, (_, index) =>
-        buttons.slice(index * width, index * width + width),
-      );
-    if (draft.imageModel && (key === 'hires' || key === 'faces' || key === 'lora'))
-      return reply(
-        `${IMAGE_MODELS[draft.imageModel].name} makes images from text only, so ${
-          key === 'hires' ? 'hires fix' : key === 'faces' ? 'face fix' : 'LoRAs'
-        } sit${key === 'lora' ? '' : 's'} out. Pick an SDXL model with /model to use ${key === 'lora' ? 'them' : 'it'}.`,
-      );
-    switch (key) {
-      case 'model': {
-        const choices = modelChoices(ctx);
-        if (!choices.length) return reply('No models are installed in the studio yet.');
-        const lines = choices.map(
-          (choice, index) =>
-            `${index + 1}. ${choice.name}${choice.kind === 'newer' ? ` (newer, best at ${bestFor(choice.id)})` : ''}`,
-        );
-        const firstNewer = choices.findIndex(choice => choice.kind === 'newer');
-        if (firstNewer > 0) lines.splice(firstNewer, 0, '', 'Newer models');
-        const missing = IMAGE_MODEL_IDS.length - (ctx.imageModels?.length ?? 0);
-        const more = missing
-          ? `\n\n${missing} more newer model${missing === 1 ? ' is' : 's are'} in the studio's model picker, ready to download.`
-          : '';
-        return reply(
-          `Current model: ${modelName(draft, ctx.models)}\n\n${lines.join('\n')}\n\nTap one, or send /model <number or name>.${more}`,
-          rows(
-            choices.slice(0, 40).map((choice, index) => button(choice.name.slice(0, 40), index + 1)),
-            1,
-          ),
-        );
-      }
-      case 'lora':
-        return reply(this.loraText(chatId));
-      case 'size':
-        return reply(
-          `Current size: ${draft.width}×${draft.height}.${draft.imageModel ? ` These suit ${IMAGE_MODELS[draft.imageModel].name}.` : ''} Tap one, or send /size <width>x<height> (multiples of 64, 256 to 2048).`,
-          rows(
-            sizeChoices(ctx, draft).map((size, index) =>
-              button(`${size.name} ${size.width}×${size.height}`, index + 1),
-            ),
-            2,
-          ),
-        );
-      case 'sampler':
-        return reply(
-          `Current sampler: ${draft.sampler}. Popular ones are below; any of these also work with /sampler <name>:\n${SAMPLERS.join(', ')}`,
-          rows(
-            POPULAR_SAMPLERS.map(name => button(name, name)),
-            2,
-          ),
-        );
-      case 'scheduler':
-        return reply(
-          `Current scheduler: ${draft.scheduler}.`,
-          rows(
-            SCHEDULERS.map(name => button(name, name)),
-            3,
-          ),
-        );
-      case 'preset': {
-        const presets = ctx.presets;
-        if (!presets.length) return reply('The studio has no saved presets yet.');
-        return reply(
-          `${presets.map((preset, index) => `${index + 1}. ${preset.name}`).join('\n')}\n\nTap one to load its model, LoRAs and settings into this chat.`,
-          rows(
-            presets.slice(0, 30).map((preset, index) => button(preset.name.slice(0, 40), index + 1)),
-            1,
-          ),
-        );
-      }
-      case 'hires':
-        return reply(
-          `Hires fix is ${draft.hiresFix ? 'on' : 'off'}. For custom strength send /hires on <scale> <denoise>, like /hires on 1.5 0.35.`,
-          [[button('On (1.5×)', 'on'), button('Off', 'off')]],
-        );
-      case 'faces':
-        return reply(
-          `Face fix is ${draft.autoFace ? `on (${draft.autoFace.profile})` : 'off'}. The face detector must be set up in the studio first.`,
-          [
-            [button('Illustrated', 'on illustrated'), button('Anime', 'on anime'), button('Photo', 'on photographic')],
-            [button('Off', 'off')],
-          ],
-        );
-      case 'triggers':
-        return reply(`Automatic LoRA trigger words are ${draft.autoTriggers ? 'on' : 'off'}.`, [
-          [button('On', 'on'), button('Off', 'off')],
-        ]);
-      case 'neg':
-        return reply(
-          `Negative prompt: ${draft.negativePrompt || 'none'}\n\nSend /neg <text> to change it or /neg off to clear it.`,
-        );
-      case 'steps':
-        return reply(
-          `Steps: ${draft.steps}. Send /steps <1-100>.${draft.imageModel ? ` Best for ${IMAGE_MODELS[draft.imageModel].name}: ${bestFor(draft.imageModel)}.` : ''}`,
-        );
-      case 'cfg':
-        return reply(
-          `CFG: ${draft.cfg}. Send /cfg <0-30>, decimals are fine.${draft.imageModel ? ` Best for ${IMAGE_MODELS[draft.imageModel].name}: ${bestFor(draft.imageModel)}.` : ''}`,
-        );
-      case 'seed':
-        return reply(`Seed: ${draft.seed}. Send /seed <number> to pin it or /seed random.`);
-      case 'batch':
-        return reply(`Images per prompt: ${draft.batchSize}.`, [
-          [1, 2, 3, 4].map(count => button(String(count), count)),
-        ]);
-    }
+  private videoScreen(chatId: number): Screen {
+    const status = this.ports.videoStatus?.();
+    const back = [{ text: '‹ Back', callback_data: 'm:home' }];
+    if (!this.ports.queueVideo || !status)
+      return { text: 'This version of Latent can’t make clips from Telegram.', buttons: [back] };
+    const overrides = this.chat(chatId).video ?? {};
+    const draft = videoDraftFor(this.ports.videoDraft?.(), overrides, '');
+    const button = (label: string, key: string, value: string | number, on: boolean): Button => ({
+      text: on ? `✓ ${label}` : label,
+      callback_data: `vid:${key}:${value}`,
+    });
+    return {
+      text: `${describeVideo(this.ports.videoDraft?.(), overrides, status.assets)}\n\nSend /video <what happens> to make a clip, or reply to a picture with it to animate that.`,
+      buttons: [
+        VIDEO_QUALITY.map(item => button(item.name, 'quality', item.profile, item.profile === draft.profile)),
+        VIDEO_LENGTHS.map(seconds =>
+          button(`${seconds}s`, 'length', seconds, seconds === draft.requestedDurationSeconds),
+        ),
+        [0, 3, 6].map(index => {
+          const size = VIDEO_SIZES[index];
+          return button(size.name, 'size', index + 1, size.width === draft.width && size.height === draft.height);
+        }),
+        back,
+      ],
+    };
+  }
+  private queueScreen(chatId: number): Screen {
+    const remote = this.remoteJobs();
+    const jobs = this.mine(chatId);
+    const back = [{ text: '‹ Back', callback_data: 'm:home' }];
+    const refresh = { text: '↻ Refresh', callback_data: 'm:queue' };
+    const others = this.ports.jobs().filter(job => ['queued', 'running'].includes(job.status)).length - jobs.length;
+    const more = others > 0 ? `\n\n${others} more from the PC in the queue too.` : '';
+    if (!jobs.length)
+      return { text: `Nothing of yours is waiting. Send a prompt to start one.${more}`, buttons: [[refresh, ...back]] };
+    const short = (text: string) => (text.length > 30 ? `${text.slice(0, 29)}…` : text);
+    return {
+      text: `${jobs
+        .map(job => {
+          const progress =
+            job.status === 'running' && job.progressMax
+              ? ` ${Math.round((job.progress / job.progressMax) * 100)}%`
+              : '';
+          return `${job.status === 'running' ? `Making${progress}` : 'Waiting'}: ${remote[job.id].prompt.slice(0, 80)}`;
+        })
+        .join('\n')}${more}`,
+      buttons: [
+        ...jobs
+          .slice(0, 10)
+          .map(job => [{ text: `✖ ${short(remote[job.id].prompt)}`, callback_data: `cancel:${job.id}` }]),
+        [refresh, ...back],
+      ],
+    };
   }
   private changeVideo(chatId: number, key: Parameters<typeof applyVideoSetting>[1], args: string) {
     const chat = this.chat(chatId);
@@ -808,16 +1033,26 @@ export class TelegramBotService {
     this.saveChat(chatId, { ...chat, video: result.overrides });
     return result.message;
   }
+  private bestFile(picture: TelegramMessage) {
+    const file = picture.photo?.length
+      ? picture.photo.reduce((a, b) => (a.width * a.height >= b.width * b.height ? a : b))
+      : picture.document;
+    return file?.file_id;
+  }
   /** Gets the picture a message carries or replies to into the studio as a source image. */
   private async pictureSource(token: string, chatId: number, picture: TelegramMessage, signal: AbortSignal) {
     const recordId = this.sentRecord(chatId, picture.message_id);
     if (recordId && this.ports.useOutputAsSource && this.ports.record?.(recordId))
       return this.ports.useOutputAsSource(recordId);
-    if (!this.ports.importImage) throw new Error("This version of the studio can't take pictures from Telegram.");
+    if (!this.ports.importImage) throw new Error('This version of Latent can’t take pictures from Telegram.');
     const file = picture.photo?.length
       ? picture.photo.reduce((a, b) => (a.width * a.height >= b.width * b.height ? a : b))
       : picture.document;
-    if (!file) throw new Error("That message doesn't have a picture in it.");
+    if (!file) throw new Error('That message doesn’t have a picture in it.');
+    return this.download(token, file, signal);
+  }
+  private async download(token: string, file: { file_id: string; file_size?: number }, signal: AbortSignal) {
+    if (!this.ports.importImage) throw new Error('This version of Latent can’t take pictures from Telegram.');
     if ((file.file_size ?? 0) > DOWNLOAD_LIMIT)
       throw new Error('That picture is over 20 MB, too big for a bot to fetch.');
     const info = await this.call<{ file_path?: string; file_size?: number }>(
@@ -827,27 +1062,32 @@ export class TelegramBotService {
       signal,
     );
     if (!info.file_path || (info.file_size ?? 0) > DOWNLOAD_LIMIT)
-      throw new Error("Telegram wouldn't hand over that picture.");
+      throw new Error('Telegram wouldn’t hand over that picture.');
     const response = await this.ports.fetch(`${API}/file/bot${token}/${info.file_path}`, {
       signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
     });
-    if (!response.ok) throw new Error(`Telegram wouldn't hand over that picture (${response.status}).`);
+    if (!response.ok) throw new Error(`Telegram wouldn’t hand over that picture (${response.status}).`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (bytes.byteLength > DOWNLOAD_LIMIT) throw new Error('That picture is over 20 MB.');
     return this.ports.importImage(bytes, 'Picture from Telegram');
   }
-  private async edit(
-    chatId: number,
-    instruction: string,
-    source: () => Promise<SourceImageAsset>,
-    reply: (text: string) => Promise<void>,
-  ) {
+  /** The picture an answered question is about. */
+  private async askSource(token: string, _chatId: number, ask: Ask, signal: AbortSignal) {
+    if (ask.recordId) {
+      if (!this.ports.useOutputAsSource || !this.ports.record?.(ask.recordId))
+        throw new Error('That picture isn’t on the PC anymore.');
+      return this.ports.useOutputAsSource(ask.recordId);
+    }
+    if (!ask.fileId) throw new Error('I lost track of that picture. Reply to it instead.');
+    return this.download(token, { file_id: ask.fileId }, signal);
+  }
+  private async edit(chatId: number, instruction: string, source: () => Promise<SourceImageAsset>, reply: Reply) {
     if (instruction.length > 4000) return reply('Keep the change under 4000 characters.');
     const profile = this.ports.editProfile?.();
     if (!profile || !this.ports.queueEdit)
-      return reply("Editing needs the Qwen Edit files. Set them up on the studio's Edit page first.");
+      return reply('Changing pictures needs the Qwen Edit files. Get them on the Edit page on the PC first.');
     const blocked = this.ports.blockedReason();
-    if (blocked) return reply(`The studio can't take new edits right now: ${blocked}`);
+    if (blocked) return reply(`Latent can’t take new edits right now: ${blocked}`);
     let job: GenerationJob;
     try {
       const picture = await source();
@@ -870,65 +1110,70 @@ export class TelegramBotService {
         },
       });
     } catch (error) {
-      return reply(`Couldn't start that edit: ${message(error)}`);
+      return reply(`Couldn’t start that edit: ${message(error)}`);
     }
-    this.remember(job.id, { chatId, prompt: `Edit: ${instruction.slice(0, 290)}` });
-    return reply(`Editing it! ${this.ahead(job.id)}${this.engineNote()}`);
+    return this.track(
+      chatId,
+      job,
+      { prompt: `Edit: ${instruction.slice(0, 290)}`, kind: 'edit', summary: `“${instruction.slice(0, 80)}”` },
+      reply,
+    );
   }
-  private async enhance(chatId: number, recordId: string, reply: (text: string) => Promise<void>) {
+  private async enhance(chatId: number, recordId: string, reply: Reply) {
     const record = this.ports.record?.(recordId);
-    if (!record || !this.ports.useOutputAsSource) return reply("That picture isn't in the studio anymore.");
+    if (!record || !this.ports.useOutputAsSource) return reply('That picture isn’t on the PC anymore.');
     const current = effectiveDraft(this.ports.draft(), this.chat(chatId).overrides, '');
     if (!record.checkpoint && (current.imageModel || !current.checkpointId))
-      return reply('Enhance runs on an SDXL model. Pick one with /model first.');
+      return reply('Enhance runs on an SDXL model. Pick one in /menu first.');
     const blocked = this.ports.blockedReason();
-    if (blocked) return reply(`The studio can't take new images right now: ${blocked}`);
+    if (blocked) return reply(`Latent can’t take new pictures right now: ${blocked}`);
     const maxSide = this.ports.enhanceMaxSide?.() ?? ENHANCE_MAX_SIDE;
     let job: GenerationJob;
     try {
       const source = await this.ports.useOutputAsSource(record.id);
       job = await this.ports.queue(prepareOneClickEnhancement(record, source, current, 2, maxSide));
     } catch (error) {
-      return reply(`Couldn't enhance that one: ${message(error)}`);
+      return reply(`Couldn’t enhance that one: ${message(error)}`);
     }
     const prompt = (record.resolvedPrompt ?? record.draft.prompt ?? '').slice(0, 280);
-    this.remember(job.id, { chatId, prompt: `Enhanced: ${prompt}` });
-    return reply(
-      `${enhancementActionLabel(record, maxSide) === 'Refine image' ? 'Refining' : 'Upscaling and refining'} it to ${job.draft.width}×${job.draft.height}. ${this.ahead(job.id)}${this.engineNote()}`,
+    const what = enhancementActionLabel(record, maxSide) === 'Refine image' ? 'Refining' : 'Upscaling and refining';
+    return this.track(
+      chatId,
+      job,
+      { prompt: `Enhanced: ${prompt}`, kind: 'enhance', summary: `${what} to ${job.draft.width}×${job.draft.height}` },
+      reply,
     );
   }
-  private async video(
-    chatId: number,
-    text: string,
-    reply: (text: string, buttons?: Button[][]) => Promise<void>,
-    source?: () => Promise<SourceImageAsset>,
-  ) {
+  /** Makes a picture again with its own settings and a new seed. */
+  private async again(chatId: number, recordId: string, reply: Reply) {
+    const record = this.ports.record?.(recordId);
+    if (!record?.draft || !isCreateImage(record)) return reply('That picture isn’t on the PC anymore.');
+    const blocked = this.ports.blockedReason();
+    if (blocked) return reply(`Latent can’t take new pictures right now: ${blocked}`);
+    const prompt = record.draft.prompt.trim();
+    if (!prompt) return reply('That picture has no prompt to reuse.');
+    const draft = telegramDraft({ ...structuredClone(record.draft), seed: 'random' }, prompt);
+    let job: GenerationJob;
+    try {
+      job = await this.ports.queue(draft);
+    } catch (error) {
+      return reply(`Couldn’t queue that: ${message(error)}`);
+    }
+    return this.track(
+      chatId,
+      job,
+      { prompt: prompt.slice(0, 300), kind: 'image', summary: this.summary(draft) },
+      reply,
+    );
+  }
+  private async video(chatId: number, text: string, reply: Reply, source?: () => Promise<SourceImageAsset>) {
     const status = this.ports.videoStatus?.();
-    if (!this.ports.queueVideo || !status) return reply("This version of the studio can't make clips from Telegram.");
+    if (!this.ports.queueVideo || !status) return reply('This version of Latent can’t make clips from Telegram.');
     const chat = this.chat(chatId);
     if (!text) {
       if (source) return reply('Tell me what should happen, like: /video she turns and smiles');
-      const draft = videoDraftFor(this.ports.videoDraft?.(), chat.video ?? {}, '');
-      const button = (label: string, key: string, value: string | number): Button => ({
-        text: label,
-        callback_data: `vid:${key}:${value}`,
-      });
-      return reply(
-        `${describeVideo(this.ports.videoDraft?.(), chat.video ?? {}, status.assets)}\n\nSend /video <what happens> to make a clip. Tap to change the settings for this chat.`,
-        [
-          VIDEO_QUALITY.map(item =>
-            button(`${item.profile === draft.profile ? '• ' : ''}${item.name}`, 'quality', item.profile),
-          ),
-          VIDEO_LENGTHS.map(seconds =>
-            button(`${seconds === draft.requestedDurationSeconds ? '• ' : ''}${seconds}s`, 'length', seconds),
-          ),
-          [0, 3, 6].map(index => {
-            const size = VIDEO_SIZES[index];
-            const current = size.width === draft.width && size.height === draft.height;
-            return button(`${current ? '• ' : ''}${size.name} ${size.width}×${size.height}`, 'size', index + 1);
-          }),
-        ],
-      );
+      const view = this.videoScreen(chatId);
+      return reply(view.text, view.buttons);
     }
     if (text.length > 4000) return reply('That prompt is too long. Keep it under 4000 characters.');
     const { prompt, flags } = splitVideoFlags(text);
@@ -939,9 +1184,9 @@ export class TelegramBotService {
     } catch (error) {
       return reply(message(error));
     }
-    if (!status.canGenerate) return reply(`Can't make clips right now: ${status.message}`);
+    if (!status.canGenerate) return reply(`Can’t make clips right now: ${status.message}`);
     const blocked = this.ports.blockedReason();
-    if (blocked) return reply(`The studio can't take new clips right now: ${blocked}`);
+    if (blocked) return reply(`Latent can’t take new clips right now: ${blocked}`);
     let job: VideoJob;
     try {
       const picture = source ? await source() : undefined;
@@ -960,12 +1205,18 @@ export class TelegramBotService {
       if (missing) return reply(missing);
       job = await this.ports.queueVideo(draft);
     } catch (error) {
-      return reply(`Couldn't queue that clip: ${message(error)}`);
+      return reply(`Couldn’t queue that clip: ${message(error)}`);
     }
-    this.remember(job.id, { chatId, prompt: prompt.slice(0, 300) });
     const draft = job.video;
-    return reply(
-      `${source ? 'Animating it!' : 'Queued a clip!'} ${this.ahead(job.id)}\n${qualityName(draft.profile)} · ${job.durationSeconds.toFixed(1)}s · ${draft.width}×${draft.height}. Clips take a few minutes.`,
+    return this.track(
+      chatId,
+      job,
+      {
+        prompt: prompt.slice(0, 300),
+        kind: 'video',
+        summary: `${source ? 'Animating a picture · ' : ''}${qualityName(draft.profile)} · ${job.durationSeconds.toFixed(1)}s · ${draft.width}×${draft.height}. Clips take a few minutes.`,
+      },
+      reply,
     );
   }
   /** The newest plain Create image that wasn't asked for from Telegram. */
@@ -973,15 +1224,15 @@ export class TelegramBotService {
     const remote = new Set(this.ports.store.getState<string[]>(REMOTE_IDS_STATE, []));
     return this.ports.records?.().find(record => !remote.has(record.jobId) && isCreateImage(record));
   }
-  private async useLast(chatId: number, reply: (text: string, buttons?: Button[][]) => Promise<void>) {
+  private async useLast(chatId: number, reply: Reply) {
     const record = this.lastPcImage();
-    if (!record) return reply("I couldn't find an image made on the PC yet. Make one in Create first.");
+    if (!record) return reply('I couldn’t find a picture made on the PC yet. Make one in Create first.');
     const chat = this.chat(chatId);
     let result;
     try {
       result = settingsFromRecord(this.context(chatId), record);
     } catch (error) {
-      return reply(`Couldn't copy the settings from your last PC image. ${message(error)}`);
+      return reply(`Couldn’t copy the settings from your last PC picture. ${message(error)}`);
     }
     const next: ChatState = { ...chat, overrides: result.overrides };
     delete next.classic;
@@ -991,15 +1242,102 @@ export class TelegramBotService {
       prompt
         ? `${result.message}\n\nIts prompt: ${prompt.slice(0, 600)}${prompt.length > 600 ? '…' : ''}`
         : result.message,
-      prompt ? [[{ text: 'Make it again with that prompt', callback_data: 'last:prompt' }]] : undefined,
+      prompt ? [[{ text: '🔁 Make it again with that prompt', callback_data: 'last:prompt' }]] : undefined,
     );
   }
   private ahead(jobId: string) {
-    const ahead = this.ports.jobs().filter(item => item.status === 'queued' && item.id !== jobId).length;
-    return ahead ? `${ahead} ahead of it.` : "It's next up.";
+    const jobs = this.ports.jobs();
+    const mine = jobs.find(item => item.id === jobId);
+    const ahead = jobs.filter(
+      item =>
+        item.id !== jobId &&
+        (item.status === 'running' || (item.status === 'queued' && (!mine || item.createdAt <= mine.createdAt))),
+    ).length;
+    return ahead ? `${ahead} ahead of it.` : 'It’s next up.';
   }
   private engineNote() {
-    return this.ports.backend().state === 'ready' ? '' : " The engine isn't running yet, so it'll wait for it.";
+    return this.ports.backend().state === 'ready' ? '' : ' The engine isn’t running yet, so it’ll wait for it.';
+  }
+  private summary(draft: GenerationDraft) {
+    const [setup, size] = setupLines(this.context(), draft);
+    return `${setup} · ${size}`;
+  }
+  /** Remembers a new job and posts the live status message that follows it. */
+  private async track(chatId: number, job: StudioJob, remote: Omit<RemoteJob, 'chatId' | 'status'>, reply: Reply) {
+    this.remember(job.id, { chatId, ...remote });
+    const text = this.progressText(job.id);
+    const sent = await reply(text, this.statusButtons(job.id));
+    const known = this.remoteJobs()[job.id];
+    if (!sent?.message_id) return;
+    this.shown.set(job.id, { text, at: Date.now() });
+    if (known) this.remember(job.id, { ...known, status: sent.message_id });
+  }
+  private statusButtons(jobId: string): Button[][] {
+    return [[{ text: '✖ Cancel', callback_data: `cancel:${jobId}` }]];
+  }
+  /** "Making it… 45%" with a bar, for the live status message. */
+  private progressText(jobId: string) {
+    const remote = this.remoteJobs()[jobId];
+    const job = this.ports.jobs().find(item => item.id === jobId);
+    const verb =
+      remote?.kind === 'video'
+        ? 'Making the clip'
+        : remote?.kind === 'edit'
+          ? 'Changing it'
+          : remote?.kind === 'enhance'
+            ? 'Enhancing it'
+            : 'Making it';
+    let head: string;
+    if (!job || job.status === 'queued') head = `Queued! ${this.ahead(jobId)}${this.engineNote()}`;
+    else if (remote?.waitingFaces || job.status === 'completed') head = 'Fixing faces…';
+    else if (job.progressMax > 0) {
+      const fraction = job.progress / job.progressMax;
+      head = `${verb}… ${Math.round(fraction * 100)}%\n${progressBar(fraction)}`;
+    } else head = `${verb}…`;
+    return remote?.summary ? `${head}\n${remote.summary}` : head;
+  }
+  /** Moves each live status message along. Runs on the sweep timer. */
+  async refresh() {
+    if (this.refreshing || !this.settings().enabled) return;
+    let token: string | undefined;
+    try {
+      token = this.token();
+    } catch {
+      return;
+    }
+    if (!token) return;
+    this.refreshing = true;
+    const signal = this.controller?.signal ?? new AbortController().signal;
+    try {
+      const jobs = this.ports.jobs();
+      for (const [id, remote] of Object.entries(this.remoteJobs())) {
+        if (!remote.status || remote.retry || this.delivering.has(id)) continue;
+        const job = jobs.find(item => item.id === id);
+        if (!job || !(['queued', 'running'].includes(job.status) || remote.waitingFaces)) continue;
+        const text = this.progressText(id);
+        const last = this.shown.get(id);
+        if (last && (last.text === text || Date.now() - last.at < STATUS_EVERY_MS)) continue;
+        this.shown.set(id, { text, at: Date.now() });
+        await this.editText(token, remote.chatId, remote.status, text, this.statusButtons(id), signal).catch(
+          () => undefined,
+        );
+      }
+    } finally {
+      this.refreshing = false;
+    }
+  }
+  /** Finishes a status message: gone when the result arrives, or the bad news in its place. */
+  private async settleStatus(token: string, remote: RemoteJob, jobId: string, signal: AbortSignal, text?: string) {
+    this.shown.delete(jobId);
+    if (!remote.status) return text ? void (await this.send(token, remote.chatId, text, signal)) : undefined;
+    if (text) {
+      if (await this.editText(token, remote.chatId, remote.status, text, undefined, signal)) return;
+      await this.send(token, remote.chatId, text, signal);
+      return;
+    }
+    await this.call(token, 'deleteMessage', { chat_id: remote.chatId, message_id: remote.status }, signal).catch(
+      () => undefined,
+    );
   }
   private sentRecord(chatId: number, messageId: number): string | undefined {
     const sent = this.ports.store.getState<Record<string, string>>(SENT_STATE, {});
@@ -1011,24 +1349,34 @@ export class TelegramBotService {
     const kept = Object.entries(sent && typeof sent === 'object' ? sent : {}).slice(-(SENT_KEPT - 1));
     this.ports.store.setState(SENT_STATE, Object.fromEntries([...kept, [`${chatId}:${messageId}`, recordId]]));
   }
-  private loraText(chatId: number) {
-    const ctx = this.context();
-    const loras = loraList(ctx.models);
-    const draft = effectiveDraft(ctx.studio, this.chat(chatId).overrides, '');
-    if (!loras.length) return 'No LoRAs are installed in the studio yet.';
-    if (draft.imageModel)
-      return `${IMAGE_MODELS[draft.imageModel].name} makes images from text only, so LoRAs sit out. Pick an SDXL model with /model to use them.`;
-    const active = new Map(draft.loras.map(lora => [lora.modelId, lora]));
-    return [
-      ...loras.map((lora, index) => {
-        const used = active.get(lora.id);
-        return `${index + 1}. ${lora.name}${used ? (used.off ? ' ⏸ off' : ` ✅ ${used.weight}`) : ''}`;
-      }),
-      '',
-      'Add or change one with /lora <number or name> [weight]. /lora off <number> switches one off without losing it, /lora on <number> brings it back, /lora remove <number> takes it out, /lora clear empties the list.',
-    ].join('\n');
+  private photo(chatId: number, messageId: number): string | undefined {
+    const saved = this.ports.store.getState<Record<string, string>>(PHOTOS_STATE, {});
+    const value = saved && typeof saved === 'object' ? saved[`${chatId}:${messageId}`] : undefined;
+    return typeof value === 'string' && value.length <= 256 ? value : undefined;
   }
-  private statusText() {
+  private rememberPhoto(chatId: number, messageId: number, fileId: string) {
+    const saved = this.ports.store.getState<Record<string, string>>(PHOTOS_STATE, {});
+    const kept = Object.entries(saved && typeof saved === 'object' ? saved : {}).slice(-(ASKS_KEPT - 1));
+    this.ports.store.setState(PHOTOS_STATE, Object.fromEntries([...kept, [`${chatId}:${messageId}`, fileId]]));
+  }
+  private asked(chatId: number, messageId: number): Ask | undefined {
+    const saved = this.ports.store.getState<Record<string, Ask>>(ASKS_STATE, {});
+    const value = saved && typeof saved === 'object' ? saved[`${chatId}:${messageId}`] : undefined;
+    if (!value || typeof value !== 'object' || (value.kind !== 'edit' && value.kind !== 'video')) return undefined;
+    if (value.recordId !== undefined && !/^[a-f0-9]{32}$/.test(value.recordId)) return undefined;
+    return value;
+  }
+  private rememberAsk(chatId: number, messageId: number, ask: Ask) {
+    const saved = this.ports.store.getState<Record<string, Ask>>(ASKS_STATE, {});
+    const kept = Object.entries(saved && typeof saved === 'object' ? saved : {}).slice(-(ASKS_KEPT - 1));
+    const clean: Ask = {
+      kind: ask.kind,
+      ...(ask.recordId ? { recordId: ask.recordId } : {}),
+      ...(ask.fileId ? { fileId: ask.fileId } : {}),
+    };
+    this.ports.store.setState(ASKS_STATE, Object.fromEntries([...kept, [`${chatId}:${messageId}`, clean]]));
+  }
+  private engineText() {
     const backend = this.ports.backend();
     const jobs = this.ports.jobs();
     const running = jobs.filter(job => job.status === 'running').length;
@@ -1043,29 +1391,18 @@ export class TelegramBotService {
       .jobs()
       .filter(job => remote[job.id]?.chatId === chatId && ['queued', 'running'].includes(job.status));
   }
-  private queueText(chatId: number) {
-    const remote = this.remoteJobs();
-    const jobs = this.mine(chatId);
-    if (!jobs.length) return 'Nothing of yours is waiting. Send a prompt to start one.';
-    return jobs
-      .map(job => {
-        const progress =
-          job.status === 'running' && job.progressMax ? ` ${Math.round((job.progress / job.progressMax) * 100)}%` : '';
-        return `${job.status === 'running' ? 'Running' + progress : 'Waiting'}: ${remote[job.id].prompt.slice(0, 80)}`;
-      })
-      .join('\n');
-  }
-  private async cancelLatest(chatId: number, reply: (text: string) => Promise<void>) {
+  private async cancelLatest(chatId: number, reply: Reply) {
     const latest = this.mine(chatId).sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
     if (!latest) return reply('Nothing of yours to cancel.');
     try {
       await this.ports.cancel(latest.id);
-      await reply('Cancelling your latest image.');
+      // The status message says "Cancelled." once the queue lets go of it.
+      if (!this.remoteJobs()[latest.id]?.status) await reply('Cancelling your latest one.');
     } catch (error) {
-      await reply(`Could not cancel it: ${message(error)}`);
+      await reply(`Couldn’t cancel it: ${message(error)}`);
     }
   }
-  private async generate(chatId: number, text: string, reply: (text: string) => Promise<void>) {
+  private async generate(chatId: number, text: string, reply: Reply) {
     if (!text) return reply('Send a prompt after /gen, or just send the prompt by itself.');
     if (text.length > 4000) return reply('That prompt is too long. Keep it under 4000 characters.');
     const { prompt, flags } = splitPromptFlags(text);
@@ -1080,18 +1417,19 @@ export class TelegramBotService {
     }
     this.saveChat(chatId, { ...chat, lastPrompt: text });
     const blocked = this.ports.blockedReason();
-    if (blocked) return reply(`The studio can't take new images right now: ${blocked}`);
+    if (blocked) return reply(`Latent can’t take new pictures right now: ${blocked}`);
     const draft = effectiveDraft(ctx.studio, overrides, prompt);
     let job: GenerationJob;
     try {
       job = await this.ports.queue(draft);
     } catch (error) {
-      return reply(`Couldn't queue that: ${message(error)}`);
+      return reply(`Couldn’t queue that: ${message(error)}`);
     }
-    this.remember(job.id, { chatId, prompt: prompt.slice(0, 300) });
-    const model = modelName(draft, ctx.models);
-    await reply(
-      `Queued! ${this.ahead(job.id)}${this.engineNote()}\n${model} · ${draft.width}×${draft.height} · ${draft.steps} steps${draft.hiresFix ? ' · hires' : ''}${draft.autoFace ? ' · face fix' : ''}`,
+    return this.track(
+      chatId,
+      job,
+      { prompt: prompt.slice(0, 300), kind: 'image', summary: this.summary(draft) },
+      reply,
     );
   }
   /** The pictures a finished job leaves behind, without the in-between hires and face stages. */
@@ -1128,15 +1466,19 @@ export class TelegramBotService {
     const token = this.token();
     if (!token || !this.settings().enabled) return;
     const signal = this.controller?.signal ?? new AbortController().signal;
-    if (job.status === 'cancelled') return this.send(token, remote.chatId, 'Cancelled.', signal);
+    if (job.status === 'cancelled') return this.settleStatus(token, remote, job.id, signal, 'Cancelled.');
     if (job.status === 'failed')
-      return this.send(
+      return this.settleStatus(
         token,
-        remote.chatId,
-        `That one failed: ${job.error || 'open the studio queue for details.'}`,
+        remote,
+        job.id,
         signal,
+        `That one didn’t work: ${job.error || 'the queue on the PC has the details.'}`,
       );
-    if (isVideoJob(job)) return this.deliverVideo(token, job, remote, signal);
+    if (isVideoJob(job)) {
+      await this.deliverVideo(token, job, remote, signal);
+      return this.settleStatus(token, remote, job.id, signal);
+    }
     if (!isImageJob(job)) return;
     const jobs = this.ports.jobs();
     // A face-fixed copy replaces its original; anything without one keeps the original.
@@ -1148,7 +1490,11 @@ export class TelegramBotService {
         return fixed.length ? fixed : [record];
       })
       .slice(0, 10);
-    if (!pictures.length) return this.send(token, remote.chatId, 'Done, but no saved image was found.', signal);
+    if (!pictures.length)
+      return this.settleStatus(token, remote, job.id, signal, 'Done, but I couldn’t find the saved picture.');
+    await this.call(token, 'sendChatAction', { chat_id: remote.chatId, action: 'upload_photo' }, signal).catch(
+      () => undefined,
+    );
     for (const [index, record] of pictures.entries()) {
       if (index < skip) continue;
       const bytes = await this.ports.readOutput(record);
@@ -1156,17 +1502,72 @@ export class TelegramBotService {
         index === 0
           ? `${remote.prompt.slice(0, 900)}\nSeed ${record.actualSeed} · ${record.width}×${record.height}`
           : '';
-      const sent = await this.upload(token, remote.chatId, bytes, `latent-${record.id}.png`, caption, signal, [
-        [{ text: '✨ Enhance', callback_data: `enh:${record.id}` }],
-      ]);
+      const sent = await this.upload(
+        token,
+        remote.chatId,
+        bytes,
+        `latent-${record.id}.png`,
+        caption,
+        signal,
+        this.pictureButtons(record),
+      );
       if (sent?.message_id) this.rememberSent(remote.chatId, sent.message_id, record.id);
       onSent();
     }
+    await this.settleStatus(token, remote, job.id, signal);
+  }
+  /** Sends the untouched PNG as a file, since Telegram squashes photos. */
+  private async sendFile(
+    token: string,
+    chatId: number,
+    record: GenerationRecord,
+    replyTo: number | undefined,
+    signal: AbortSignal,
+  ) {
+    let bytes: Buffer;
+    try {
+      bytes = await this.ports.readOutput(record);
+    } catch {
+      await this.send(token, chatId, 'I couldn’t find that picture’s file on the PC.', signal);
+      return;
+    }
+    if (bytes.byteLength > UPLOAD_LIMIT) {
+      await this.send(token, chatId, 'That file is over 50 MB, too big for Telegram.', signal);
+      return;
+    }
+    await this.call(token, 'sendChatAction', { chat_id: chatId, action: 'upload_document' }, signal).catch(
+      () => undefined,
+    );
+    const data = new FormData();
+    data.set('chat_id', String(chatId));
+    if (replyTo)
+      data.set('reply_parameters', JSON.stringify({ message_id: replyTo, allow_sending_without_reply: true }));
+    // Without this, Telegram may still turn a picture file into a photo.
+    data.set('disable_content_type_detection', 'true');
+    data.set('document', new Blob([new Uint8Array(bytes)], { type: 'image/png' }), `latent-${record.id}.png`);
+    await this.call(token, 'sendDocument', data, signal, 120_000);
+  }
+  /** The buttons under every picture the bot sends. */
+  private pictureButtons(record: GenerationRecord): Button[][] {
+    const fresh = this.ports.record?.(record.id) ?? record;
+    const create = Boolean(fresh.draft) && isCreateImage(fresh);
+    return [
+      [
+        ...(create ? [{ text: '🔁 Again', callback_data: `again:${record.id}` }] : []),
+        { text: '✨ Enhance', callback_data: `enh:${record.id}` },
+        { text: '📎 File', callback_data: `file:${record.id}` },
+      ],
+      [
+        { text: '✏️ Change', callback_data: 'ask:edit' },
+        ...(this.ports.queueVideo ? [{ text: '🎬 Animate', callback_data: 'ask:vid' }] : []),
+        ...(fresh.draft ? [{ text: '⚙️ Settings', callback_data: `info:${record.id}` }] : []),
+      ],
+    ];
   }
   private async deliverVideo(token: string, job: VideoJob, remote: RemoteJob, signal: AbortSignal) {
     const recordId = job.outputIds[0];
     if (!recordId || !this.ports.readVideo)
-      return this.send(token, remote.chatId, "The clip is done, but I couldn't find the saved file.", signal);
+      return this.send(token, remote.chatId, 'The clip is done, but I couldn’t find the saved file.', signal);
     const bytes = await this.ports.readVideo(recordId);
     if (bytes.byteLength > UPLOAD_LIMIT)
       return this.send(
