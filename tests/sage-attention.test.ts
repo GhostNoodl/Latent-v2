@@ -1,8 +1,8 @@
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { SageAttentionService } from '../src/main/sage-attention';
+import { SageAttentionService, carrySageAttention } from '../src/main/sage-attention';
 import { SAGE_ATTENTION_PACKAGES, SAGE_ATTENTION_WHEELS } from '../src/main/runtime-config';
 import type { AppPaths } from '../src/shared/types';
 
@@ -101,4 +101,75 @@ it('reports a failed install when the packages still are not there', async () =>
   });
   await expect(service.install()).rejects.toThrow("didn't install correctly");
   expect(service.status().state).toBe('error');
+});
+
+describe('carrying the add-on into a new engine', () => {
+  const next = () => ({
+    ...paths,
+    python: path.join(paths.root, 'runtime', 'environments', 'x', 'venv', 'Scripts', 'python.exe'),
+  });
+  const download = vi.fn(async (asset: { filename: string }) => path.join(paths.cache, asset.filename));
+
+  it('installs the pinned wheels into the new Python when the current engine has them', async () => {
+    const to = next();
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce({ pythonVersion: '3.12.13', packages: installed })
+      .mockResolvedValueOnce({ pythonVersion: '3.12.13', packages: installed });
+    const command = vi.fn(async (..._args: unknown[]) => undefined);
+    const result = await carrySageAttention(paths, paths, to, new AbortController().signal, {
+      probe,
+      download,
+      command,
+      platform: 'win32',
+    });
+    expect(result).toBe('carried');
+    expect(probe.mock.calls[1][0]).toBe(to);
+    const args = command.mock.calls[0][1] as string[];
+    expect(args.slice(0, 4)).toEqual(['pip', 'install', '--python', to.python]);
+    expect(args).toContain('--offline');
+    expect(args.filter(item => item.endsWith('.whl'))).toHaveLength(SAGE_ATTENTION_WHEELS.length);
+  });
+
+  it('does nothing when the current engine never had it', async () => {
+    const probe = vi.fn().mockResolvedValueOnce({ pythonVersion: '3.12.13', packages: base });
+    const command = vi.fn();
+    expect(
+      await carrySageAttention(paths, paths, next(), new AbortController().signal, {
+        probe,
+        download,
+        command,
+        platform: 'win32',
+      }),
+    ).toBe('skipped');
+    expect(command).not.toHaveBeenCalled();
+  });
+
+  it('takes a half install back out instead of failing the update', async () => {
+    const to = next();
+    const probe = vi
+      .fn()
+      .mockResolvedValueOnce({ pythonVersion: '3.12.13', packages: installed })
+      .mockResolvedValueOnce({ pythonVersion: '3.12.13', packages: base });
+    const command = vi.fn(async (..._args: unknown[]) => undefined);
+    expect(
+      await carrySageAttention(paths, paths, to, new AbortController().signal, {
+        probe,
+        download,
+        command,
+        platform: 'win32',
+      }),
+    ).toBe('failed');
+    const uninstall = command.mock.calls[1][1] as string[];
+    expect(uninstall.slice(0, 4)).toEqual(['pip', 'uninstall', '--python', to.python]);
+    expect(uninstall).toEqual(expect.arrayContaining(SAGE_ATTENTION_PACKAGES.map(pin => pin.name)));
+  });
+
+  it('skips away from Windows', async () => {
+    const probe = vi.fn();
+    expect(
+      await carrySageAttention(paths, paths, next(), new AbortController().signal, { probe, platform: 'linux' }),
+    ).toBe('skipped');
+    expect(probe).not.toHaveBeenCalled();
+  });
 });

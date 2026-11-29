@@ -47,12 +47,18 @@ export function updatesHandlers(ctx: HandlerContext) {
         );
         ctx.automaticRuntimeRetryAfter = 0;
       } finally {
+        // The engine may now run from a different Python; recheck the add-on there.
+        void ctx.sageAttention.refresh();
         ctx.broadcast();
       }
     },
     rollbackRuntimeUpdate: async () => {
-      await ctx.runtimeUpdates.rollback();
-      ctx.automaticRuntimeRetryAfter = 0;
+      try {
+        await ctx.runtimeUpdates.rollback();
+        ctx.automaticRuntimeRetryAfter = 0;
+      } finally {
+        void ctx.sageAttention.refresh();
+      }
     },
     recoverRuntimeUpdate: async () => {
       try {

@@ -299,14 +299,17 @@ async function automaticRuntimeCheck() {
   )
     return;
   automaticRuntimeCheckPending = true;
+  const pythonBefore = paths.python;
   try {
     await track(runtimeUpdates.automaticCheck());
   } catch (error) {
     automaticRuntimeRetryAfter = Date.now() + 15 * 60_000;
     void desktopLog(`Automatic runtime check: ${errorMessage(error)}`);
-    notify('notifyError', 'Runtime update needs attention', errorMessage(error));
+    notify('notifyError', 'Engine update needs a look', errorMessage(error));
   } finally {
     automaticRuntimeCheckPending = false;
+    // An automatic switch can move the engine to a new Python; recheck the add-on there.
+    if (paths.python !== pythonBefore) void sageAttention.refresh();
   }
 }
 function scheduleRuntimeIdleCheck() {
@@ -646,6 +649,9 @@ function handlerContext() {
       return runtimeUpdates;
     },
     scheduleRuntimeIdleCheck,
+    get sageAttention() {
+      return sageAttention;
+    },
     get segmentation() {
       return segmentation;
     },
