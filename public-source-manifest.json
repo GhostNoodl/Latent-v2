@@ -1536,6 +1536,10 @@
       "to": "src/main/telegram-controls.ts"
     },
     {
+      "from": "src/main/telegram-screens.ts",
+      "to": "src/main/telegram-screens.ts"
+    },
+    {
       "from": "tests/telegram-controls.test.ts",
       "to": "tests/telegram-controls.test.ts"
     },
