@@ -238,3 +238,36 @@ describe('face fix per character', () => {
     );
   });
 });
+
+describe('character recipes after edits', () => {
+  it('still matches once saved with the job, after extras were turned off', async () => {
+    const settings = characters() as RegionalPromptSettings & Record<string, unknown>;
+    // What the panel leaves behind when touch-up and a character's LoRAs are turned off.
+    settings.touchUp = undefined;
+    settings.regions[0] = { ...settings.regions[0], loras: undefined };
+    const masks = await masksFor(settings, base);
+    const graph = buildWorkflow(base, [checkpoint], '42', 'job');
+    const queued = await augmentRegionalPromptWorkflow(graph, base, settings, masks, undefined, []);
+    const saved = JSON.parse(JSON.stringify(queued.plan));
+    const again = await augmentRegionalPromptWorkflow(graph, base, saved.settings, masks, saved, []);
+    expect(again.workflow).toEqual(queued.workflow);
+  });
+  it('accepts recipes saved with the older hash', async () => {
+    const settings = characters();
+    const masks = await masksFor(settings, base);
+    const graph = buildWorkflow(base, [checkpoint], '42', 'job');
+    const queued = await augmentRegionalPromptWorkflow(graph, base, settings, masks, undefined, [mika]);
+    const older = { ...queued.plan, sha256: 'e'.repeat(64) };
+    await expect(augmentRegionalPromptWorkflow(graph, base, settings, masks, older, [mika])).resolves.toBeTruthy();
+  });
+  it('says plainly when the setup really changed', async () => {
+    const settings = characters();
+    const masks = await masksFor(settings, base);
+    const graph = buildWorkflow(base, [checkpoint], '42', 'job');
+    const queued = await augmentRegionalPromptWorkflow(graph, base, settings, masks, undefined, [mika]);
+    const edited = { ...settings, separation: 0.2 };
+    await expect(augmentRegionalPromptWorkflow(graph, base, edited, masks, queued.plan, [mika])).rejects.toThrow(
+      'The Characters setup changed',
+    );
+  });
+});

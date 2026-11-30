@@ -21,6 +21,10 @@ import {
   type RegionalPromptWorkflowResult,
 } from './regional-prompt-types';
 
+/** Shown when a queued Characters picture no longer matches its setup. */
+export const REGIONAL_RECIPE_CHANGED =
+  'The Characters setup changed after this picture was queued. Press Generate to make it again.';
+
 export interface RegionalCanvas {
   width: number;
   height: number;
@@ -84,14 +88,35 @@ export async function rasterizeRegionalMask(region: RegionalPromptRegion, dimens
   const result = rasterizeRegionalMaskPixels(region, dimensions);
   return { ...result, rawMaskSha256: await regionalSha256(result.pixels) };
 }
+/**
+ * Stable text for a recipe. Keys holding `undefined` are skipped, like JSON does,
+ * so a recipe reads the same before and after it is saved with a job. Turning a
+ * Characters extra off (touch-up, LoRAs, a painted area) leaves such keys behind.
+ */
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
   if (value && typeof value === 'object')
     return `{${Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, entry]) => `${JSON.stringify(key)}:${canonical(entry)}`)
       .join(',')}}`;
   return JSON.stringify(value);
+}
+/**
+ * True when two recipes describe the same layout. The stored hash is left out:
+ * it is derived from the rest, and older pictures hashed `undefined` keys as text.
+ */
+export function sameRegionalPlan(a: unknown, b: unknown): boolean {
+  const strip = (value: unknown) => {
+    if (!value || typeof value !== 'object') return value;
+    const { sha256: _sha256, ...rest } = value as Record<string, unknown>;
+    return rest;
+  };
+  return canonical(strip(a)) === canonical(strip(b));
+}
+export function sameRegionalSettings(a: unknown, b: unknown): boolean {
+  return canonical(a) === canonical(b);
 }
 const linkEquals = (value: unknown, expected: [string, number]) => JSON.stringify(value) === JSON.stringify(expected);
 function validateBase(workflow: ComfyWorkflow, draft: GenerationDraft): [string, number] {
@@ -196,15 +221,14 @@ export async function augmentRegionalPromptWorkflow(
     );
   const masks = suppliedMasks.map(asset => regionalMaskAssetSchema.parse(asset));
   if (masks.length !== regions.length || new Set(masks.map(asset => asset.regionId)).size !== masks.length)
-    throw new Error('The saved masks do not match the active regional prompts.');
+    throw new Error(REGIONAL_RECIPE_CHANGED);
   const entries: RegionalPromptPlan['regions'] = [];
   for (const region of regions) {
     const mask = masks.find(asset => asset.regionId === region.id);
     if (!mask || mask.width !== dimensions.width || mask.height !== dimensions.height)
-      throw new Error(`The saved mask for ${region.name} has different dimensions or is missing.`);
+      throw new Error(REGIONAL_RECIPE_CHANGED);
     const raster = await rasterizeRegionalMask(region, dimensions);
-    if (raster.rawMaskSha256 !== mask.rawMaskSha256)
-      throw new Error(`The saved mask for ${region.name} differs from its recorded rectangle or feather.`);
+    if (raster.rawMaskSha256 !== mask.rawMaskSha256) throw new Error(REGIONAL_RECIPE_CHANGED);
     entries.push({ regionId: region.id, pixelBounds: raster.pixelBounds, featherPixels: raster.featherPixels, mask });
   }
   const loraFiles = regionLoraIds(settings).map(id => {
@@ -231,10 +255,7 @@ export async function augmentRegionalPromptWorkflow(
     sha256: await regionalSha256(new TextEncoder().encode(canonical(data))),
   });
   const plan = frozenPlan ? regionalPromptPlanSchema.parse(frozenPlan) : computed;
-  if (canonical(plan) !== canonical(computed))
-    throw new Error(
-      'The frozen regional recipe differs from its prompts, order, geometry, masks or model chain. Restore its original recipe or deliberately start a new layout.',
-    );
+  if (!sameRegionalPlan(plan, computed)) throw new Error(REGIONAL_RECIPE_CHANGED);
   const graph = structuredClone(workflow);
   const add = nodeAllocator(graph);
   const conditioning: Record<'positive' | 'negative', [string, number]> = { positive: ['2', 0], negative: ['3', 0] };
