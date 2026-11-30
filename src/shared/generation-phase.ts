@@ -20,7 +20,7 @@ export function generationPhase(
       const sampledPass = faces.passes
         .map((pass, index) => ({ pass, index }))
         .filter(({ pass }) => pass.crop.settings.denoise > 0)[samplerIds.indexOf(currentNode!)];
-      if (sampledPass) return `Refining face ${sampledPass.index + 1} of ${faces.passes.length}`;
+      if (sampledPass) return `Fixing face ${sampledPass.index + 1} of ${faces.passes.length}`;
     }
     const pass = advanced?.passes.find(item => item.nodeId === currentNode);
     return pass?.role === 'refine'

@@ -176,7 +176,7 @@ export async function processAutomaticFace(deps: Dependencies): Promise<void> {
         )
           throw Error('Face detection returned a different source.');
         if (!detection.faces.length) {
-          save({ state: 'skipped', message: 'No face found; original kept.' });
+          save({ state: 'skipped', message: 'No face found, original kept.' });
           return;
         }
         const child = await deps.enqueue(automaticFaceDraft(record, detection));
@@ -185,7 +185,7 @@ export async function processAutomaticFace(deps: Dependencies): Promise<void> {
         if (deps.stopped()) return;
         save({
           state: 'failed',
-          message: `Face refinement could not start; original kept. ${error instanceof Error ? error.message : String(error)}`,
+          message: `Face fix couldn’t start, original kept. ${error instanceof Error ? error.message : String(error)}`,
         });
       }
       return;

@@ -338,7 +338,9 @@ export class JobService {
     if (promptId) await this.request(`/api/jobs/${encodeURIComponent(promptId)}/cancel`, {});
   }
   private accept(job: StudioJob, context: ExecutionContext | VideoQueueContext) {
-    const order = [...this.order, job.id];
+    // A face fix jumps the line so it runs straight after the picture it fixes.
+    const order =
+      !isVideoJob(job) && job.draft.autoFaceParentRecordId ? [job.id, ...this.order] : [...this.order, job.id];
     this.store.acceptJob(job, context, order);
     this.items.push(job);
     this.order = order;

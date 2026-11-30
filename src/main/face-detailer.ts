@@ -110,6 +110,8 @@ export class FaceDetailerService {
   private detectionAbort?: AbortController;
   private child?: ChildProcess;
   private disposed = false;
+  /** Size/time/inode stamp of the files last fully hashed, so repeat detections skip re-hashing unchanged files. */
+  private verifiedStamp?: string;
   constructor(
     private paths: AppPaths,
     private store: StudioStore,
@@ -171,7 +173,11 @@ export class FaceDetailerService {
       return undefined;
     }
   }
-  private async inventory(directory: string, signal?: AbortSignal): Promise<Record<string, string>> {
+  private async inventory(
+    directory: string,
+    signal?: AbortSignal,
+    read: (file: string, stat: fs.Stats) => Promise<string> = file => assistantHash(file, signal),
+  ): Promise<Record<string, string>> {
     const files: Record<string, string> = {};
     let count = 0;
     const visit = async (current: string) => {
@@ -184,7 +190,7 @@ export class FaceDetailerService {
         const stat = await fs.promises.lstat(target);
         if (stat.isDirectory()) await visit(target);
         else if (stat.isFile() && stat.nlink === 1)
-          files[path.relative(directory, target).replaceAll('\\', '/')] = await assistantHash(target, signal);
+          files[path.relative(directory, target).replaceAll('\\', '/')] = await read(target, stat);
         else throw new Error('Face-detector files must be independent regular files.');
       }
     };
@@ -215,6 +221,7 @@ export class FaceDetailerService {
     return this.setupTask;
   }
   private async install(signal: AbortSignal, repair: boolean) {
+    this.verifiedStamp = undefined;
     this.validatePaths();
     if (process.platform !== 'win32' || process.arch !== 'x64')
       throw new Error('This reviewed CPU face-detector bundle currently requires Windows x64.');
@@ -305,27 +312,35 @@ export class FaceDetailerService {
     this.validatePaths();
     const marker = this.installation();
     if (!marker) throw new Error('Install the CPU face detector before detecting faces.');
-    const actual = await this.inventory(this.files.vendor, signal);
-    if (
-      Object.keys(actual).length !== Object.keys(marker.files).length ||
-      Object.entries(marker.files).some(([name, hash]) => actual[name] !== hash)
-    )
-      throw new Error('The CPU detector package changed. Run setup to restore its reviewed files.');
-    for (const asset of [
-      FACE_DETAILER_RELEASE.anime,
-      FACE_DETAILER_RELEASE.photographic,
-      FACE_DETAILER_RELEASE.illustrated,
-    ]) {
+    const assets = [FACE_DETAILER_RELEASE.anime, FACE_DETAILER_RELEASE.photographic, FACE_DETAILER_RELEASE.illustrated];
+    const stampOf = (stat: fs.Stats) => `${stat.size}:${stat.mtimeMs}:${stat.ino}:${stat.nlink}`;
+    const modelStats = [];
+    for (const asset of assets) {
       const filename = path.join(this.files.models, asset.filename);
       this.assertPrivate(filename);
       const stat = await fs.promises.lstat(filename);
-      if (
-        !stat.isFile() ||
-        stat.nlink !== 1 ||
-        stat.size !== asset.bytes ||
-        (await assistantHash(filename, signal)) !== asset.sha256
-      )
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size !== asset.bytes)
         throw new Error('The face detector model changed. Its original file was preserved.');
+      modelStats.push(stampOf(stat));
+    }
+    // Hashing the whole detector takes seconds, so only do it when a file's size or time changed.
+    const stamp = JSON.stringify([
+      marker.files,
+      modelStats,
+      await this.inventory(this.files.vendor, signal, async (_file, stat) => stampOf(stat)),
+    ]);
+    if (stamp !== this.verifiedStamp) {
+      this.verifiedStamp = undefined;
+      const actual = await this.inventory(this.files.vendor, signal);
+      if (
+        Object.keys(actual).length !== Object.keys(marker.files).length ||
+        Object.entries(marker.files).some(([name, hash]) => actual[name] !== hash)
+      )
+        throw new Error('The CPU detector package changed. Run setup to restore its reviewed files.');
+      for (const asset of assets)
+        if ((await assistantHash(path.join(this.files.models, asset.filename), signal)) !== asset.sha256)
+          throw new Error('The face detector model changed. Its original file was preserved.');
+      this.verifiedStamp = stamp;
     }
     const resource = workerResource();
     const bytes = await fs.promises.readFile(resource);
@@ -368,7 +383,7 @@ export class FaceDetailerService {
       throw new Error('The face detection source differs from its saved identity.');
     const { width, height } = source.normalized;
     detectionFrames(width, height, request.profile);
-    this.update({ state: 'detecting', message: 'Checking detector identities and finding faces on CPU…' });
+    this.update({ state: 'detecting', message: 'Finding faces…' });
     const workerSha256 = await this.verifyInstallation(signal);
     signal.throwIfAborted();
     const raw = await this.runWorker(normalizedPath, width, height, request, signal);
