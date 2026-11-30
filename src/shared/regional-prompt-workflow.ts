@@ -22,7 +22,8 @@ import {
 } from './regional-prompt-types';
 
 /** Shown when a queued Characters picture no longer matches its setup. */
-export const REGIONAL_RECIPE_CHANGED = 'The Characters setup changed after this picture was queued. Press Generate to make it again.';
+export const REGIONAL_RECIPE_CHANGED =
+  'The Characters setup changed after this picture was queued. Press Generate to make it again.';
 
 export interface RegionalCanvas {
   width: number;
@@ -227,8 +228,7 @@ export async function augmentRegionalPromptWorkflow(
     if (!mask || mask.width !== dimensions.width || mask.height !== dimensions.height)
       throw new Error(REGIONAL_RECIPE_CHANGED);
     const raster = await rasterizeRegionalMask(region, dimensions);
-    if (raster.rawMaskSha256 !== mask.rawMaskSha256)
-      throw new Error(REGIONAL_RECIPE_CHANGED);
+    if (raster.rawMaskSha256 !== mask.rawMaskSha256) throw new Error(REGIONAL_RECIPE_CHANGED);
     entries.push({ regionId: region.id, pixelBounds: raster.pixelBounds, featherPixels: raster.featherPixels, mask });
   }
   const loraFiles = regionLoraIds(settings).map(id => {
@@ -255,8 +255,7 @@ export async function augmentRegionalPromptWorkflow(
     sha256: await regionalSha256(new TextEncoder().encode(canonical(data))),
   });
   const plan = frozenPlan ? regionalPromptPlanSchema.parse(frozenPlan) : computed;
-  if (!sameRegionalPlan(plan, computed))
-    throw new Error(REGIONAL_RECIPE_CHANGED);
+  if (!sameRegionalPlan(plan, computed)) throw new Error(REGIONAL_RECIPE_CHANGED);
   const graph = structuredClone(workflow);
   const add = nodeAllocator(graph);
   const conditioning: Record<'positive' | 'negative', [string, number]> = { positive: ['2', 0], negative: ['3', 0] };

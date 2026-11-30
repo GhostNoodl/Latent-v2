@@ -1508,9 +1508,7 @@ export class JobService {
         JSON.stringify(expected) !== JSON.stringify(context.workflow) ||
         resolvePrompt(resolvedDraft, assets) !== context.resolvedPrompt
       )
-        throw new Error(
-          REGIONAL_RECIPE_CHANGED,
-        );
+        throw new Error(REGIONAL_RECIPE_CHANGED);
     }
     if (context.advancedImage?.upscaler) {
       if (!this.upscaler) throw new Error('The upscaler isn’t ready. Restart Latent and try again.');
