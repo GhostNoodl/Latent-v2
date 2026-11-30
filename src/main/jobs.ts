@@ -81,6 +81,9 @@ import {
 import {
   augmentRegionalPromptWorkflow,
   augmentRegionalTouchUp,
+  REGIONAL_RECIPE_CHANGED,
+  sameRegionalPlan,
+  sameRegionalSettings,
   type RegionLoraAsset,
 } from '../shared/regional-prompt-workflow';
 import { ipAdapterPlanSchema } from '../shared/ipadapter-types';
@@ -729,19 +732,28 @@ export class JobService {
       }
       if (draft.regionalPrompts?.settings.enabled) {
         const authoring = draft.regionalPrompts;
-        const masks = await this.regionalMasks.prepare(
-          authoring.settings,
-          draft,
-          authoring.frozen?.regions.map(region => region.mask),
-        );
-        const result = await augmentRegionalPromptWorkflow(
-          context.workflow,
-          resolvedDraft,
-          authoring.settings,
-          masks,
-          authoring.frozen,
-          characterLoras,
-        );
+        const build = async (frozen?: RegionalPromptPlan) =>
+          augmentRegionalPromptWorkflow(
+            context.workflow,
+            resolvedDraft,
+            authoring.settings,
+            await this.regionalMasks.prepare(
+              authoring.settings,
+              draft,
+              frozen?.regions.map(region => region.mask),
+            ),
+            frozen,
+            characterLoras,
+          );
+        // A saved recipe (from Reuse settings) is kept when it still fits; once the
+        // Characters setup has been changed, the new picture simply uses the current one.
+        let result: Awaited<ReturnType<typeof augmentRegionalPromptWorkflow>>;
+        try {
+          result = await build(authoring.frozen);
+        } catch (error) {
+          if (!authoring.frozen) throw error;
+          result = await build();
+        }
         authoring.frozen = structuredClone(result.plan);
         context.regionalPrompts = result.plan;
         context.workflow = result.workflow;
@@ -1497,7 +1509,7 @@ export class JobService {
         resolvePrompt(resolvedDraft, assets) !== context.resolvedPrompt
       )
         throw new Error(
-          'The saved regional graph differs from its frozen recipe. Restore the original recipe before retrying.',
+          REGIONAL_RECIPE_CHANGED,
         );
     }
     if (context.advancedImage?.upscaler) {
@@ -2357,8 +2369,8 @@ export class JobService {
       if (
         !plan.applied ||
         !job.draft.regionalPrompts?.frozen ||
-        JSON.stringify(plan) !== JSON.stringify(job.draft.regionalPrompts.frozen) ||
-        JSON.stringify(plan.settings) !== JSON.stringify(job.draft.regionalPrompts.settings) ||
+        !sameRegionalPlan(plan, job.draft.regionalPrompts.frozen) ||
+        !sameRegionalSettings(plan.settings, job.draft.regionalPrompts.settings) ||
         plan.canvas.width !== job.draft.width ||
         plan.canvas.height !== job.draft.height ||
         context.workflowVersion !==
@@ -2371,7 +2383,7 @@ export class JobService {
         context.workflow['7'].inputs.filename_prefix !==
           (context.advancedImage?.hires ? `Latent_${job.id}_base_%batch_num%` : `Latent_${job.id}`)
       )
-        throw new Error('The saved regional recipe is missing or inconsistent. Restore the original recipe.');
+        throw new Error(REGIONAL_RECIPE_CHANGED);
     }
     if (context.qwenEdit || job.draft.qwenEdit) {
       const plan = this.frozenQwenPlan(job, context);

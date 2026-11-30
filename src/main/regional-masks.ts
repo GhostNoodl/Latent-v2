@@ -11,7 +11,11 @@ import {
   type RegionalPromptRegion,
   type RegionalPromptSettings,
 } from '../shared/regional-prompt-types';
-import { rasterizeRegionalMask, type RegionalCanvas } from '../shared/regional-prompt-workflow';
+import {
+  rasterizeRegionalMask,
+  REGIONAL_RECIPE_CHANGED,
+  type RegionalCanvas,
+} from '../shared/regional-prompt-workflow';
 import { containedPath, inside } from './paths';
 
 /** Source-independent immutable inputs. Call prepare only on explicit save/submit. */
@@ -101,7 +105,7 @@ export class RegionalMaskService {
     if (frozenAssets) {
       const assets = frozenAssets.map(asset => regionalMaskAssetSchema.parse(asset));
       if (assets.length !== regions.length || new Set(assets.map(asset => asset.regionId)).size !== assets.length)
-        throw new Error('The saved regional masks do not match this layout.');
+        throw new Error(REGIONAL_RECIPE_CHANGED);
       const result: RegionalMaskAsset[] = [];
       for (const region of regions) {
         const asset = assets.find(item => item.regionId === region.id);
