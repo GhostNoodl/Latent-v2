@@ -965,6 +965,20 @@ export default function App() {
   const foreignJobs = (activity.foreignRunning ?? 0) + (activity.foreignPending ?? 0);
   const activeJob = runningImageJob(snapshot.jobs);
   const runningJob = activeJob?.queueState === 'running' ? activeJob : undefined;
+  // Between a finished picture and its face fix the detector looks for faces; show that instead of a blank gap.
+  const findingFaces = activeJob
+    ? undefined
+    : snapshot.jobs
+        .filter(isImageJob)
+        .find(
+          job =>
+            job.status === 'completed' &&
+            job.draft.autoFace &&
+            !job.draft.faceDetailer &&
+            !job.draft.autoFaceParentRecordId &&
+            !job.autoFaceFinished &&
+            !Object.values(job.autoFaceResults ?? {}).some(r => r.state === 'failed'),
+        );
   const jobStateLabel = (job: StudioJob) => queueJobPresentation(job, foreignJobs).state;
   const engineLabel =
     activity.state !== 'ready'
@@ -2555,6 +2569,16 @@ export default function App() {
                       </button>
                     </div>
                   )}
+                  {findingFaces && (
+                    <div className="generation-progress">
+                      <div className="label-row">
+                        <span>
+                          <Busy active />
+                          Finding faces…
+                        </span>
+                      </div>
+                    </div>
+                  )}
                   {activeJob && !runningJob && (
                     <div className="generation-progress">
                       <div className="label-row">
@@ -2623,8 +2647,8 @@ export default function App() {
                       return result && result.state !== 'queued' ? (
                         <p className="muted small" role="status">
                           {result.state === 'skipped'
-                            ? 'Face refinement skipped: no face detected. Original kept.'
-                            : 'Face refinement could not start. Original kept; see the queue for details.'}
+                            ? 'No face found, original kept.'
+                            : 'Face fix couldn’t start, original kept. The queue has details.'}
                         </p>
                       ) : null;
                     })()}

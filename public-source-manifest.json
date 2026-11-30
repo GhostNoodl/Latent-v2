@@ -969,6 +969,10 @@
       "to": "tests/face-detailer.test.ts"
     },
     {
+      "from": "tests/face-detector-verify.test.ts",
+      "to": "tests/face-detector-verify.test.ts"
+    },
+    {
       "from": "tests/job-queue-wake.test.ts",
       "to": "tests/job-queue-wake.test.ts"
     },

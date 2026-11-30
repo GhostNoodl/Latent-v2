@@ -44,3 +44,26 @@ describe('queue wake-ups', () => {
     expect(service.connect).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('face fix queue order', () => {
+  function queued(id: string, createdAt: string, draft: Record<string, unknown> = {}) {
+    return { id, status: 'queued', createdAt, draft };
+  }
+  it('runs a face fix straight after its picture, ahead of pictures already waiting', () => {
+    const service = Object.create(JobService.prototype) as any;
+    Object.assign(service, {
+      items: [queued('next-picture', '2026-11-30T10:00:00Z')],
+      order: ['next-picture'],
+      store: { acceptJob: vi.fn() },
+      touch: vi.fn(),
+    });
+    service.accept(queued('later-picture', '2026-11-30T10:00:01Z'), {});
+    service.accept(queued('face-fix', '2026-11-30T10:00:02Z', { autoFaceParentRecordId: 'parent' }), {});
+    expect(service.jobOrder()).toEqual(['face-fix', 'next-picture', 'later-picture']);
+    expect(service.store.acceptJob).toHaveBeenLastCalledWith(expect.anything(), {}, [
+      'face-fix',
+      'next-picture',
+      'later-picture',
+    ]);
+  });
+});

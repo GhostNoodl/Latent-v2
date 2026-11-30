@@ -31,19 +31,19 @@ export function queueJobPresentation(job: StudioJob, foreignJobs = 0) {
   const faceSummary =
     !video && job.status === 'completed' && job.draft.autoFace
       ? faceResults.some(r => r.state === 'failed')
-        ? 'Face refinement needs attention; original kept'
+        ? 'Face fix failed, original kept'
         : faceResults.length
           ? faceResults.every(r => r.state === 'skipped')
-            ? 'No face found; original kept'
-            : 'Face follow-ups queued separately'
+            ? 'No face found, original kept'
+            : 'Face fix added as a new version'
           : job.autoFaceFinished
-            ? 'No saved output to refine'
-            : 'Waiting for automatic face refinement'
+            ? 'Nothing to fix'
+            : 'Finding faces…'
       : '';
   return {
     title:
       !video && job.draft.autoFaceParentRecordId
-        ? 'Automatic face refinement'
+        ? 'Face fix'
         : video
           ? `Video: ${job.video.prompt || 'Untitled video'}`
           : job.draft.upscale

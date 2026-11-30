@@ -133,7 +133,7 @@ it('records a preparation failure without retry loops or failing the parent gene
   expect(f.parent.status).toBe('completed');
   expect(f.parent.autoFaceResults?.[id].state).toBe('failed');
   expect(f.deps.detect).toHaveBeenCalledTimes(1);
-  expect(queueJobPresentation(f.parent).summary).toContain('needs attention');
+  expect(queueJobPresentation(f.parent).summary).toContain('Face fix failed');
   expect(queueJobPresentation(f.parent).phase).toContain('Detector unavailable');
 });
 it('defers busy detection and leaves shutdown-interrupted work available for restart', async () => {
