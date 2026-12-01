@@ -140,9 +140,18 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
         setPainted(any);
       },
       async addMask(url: string) {
+        // Load the mask as a local blob: drawing the latent-asset:// URL straight in taints the
+        // canvas, and reading its pixels then fails.
+        const response = await fetch(url);
+        if (!response.ok) throw new Error("Couldn't load the picked area. Try clicking again.");
+        const objectUrl = URL.createObjectURL(await response.blob());
         const image = new Image();
-        image.src = url;
-        await image.decode();
+        try {
+          image.src = objectUrl;
+          await image.decode();
+        } finally {
+          URL.revokeObjectURL(objectUrl);
+        }
         const temp = document.createElement('canvas');
         temp.width = width;
         temp.height = height;
