@@ -1720,7 +1720,7 @@ PERFORMANCE OF THIS SOFTWARE.
 
 ========================================================================
 
-ws 8.21.3
+ws 8.23.0
 Declared license: MIT
 Source: git+https://github.com/websockets/ws.git
 
