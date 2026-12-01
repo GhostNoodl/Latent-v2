@@ -1024,7 +1024,9 @@ export default function App() {
   const validation = draftSchema.safeParse(draft);
   const invalidDraft = validation.success
     ? ''
-    : `${validation.error.issues[0].path.join(' ')}: ${validation.error.issues[0].message}`;
+    : validation.error.issues[0].code === 'custom'
+      ? validation.error.issues[0].message
+      : `Check ${draftFieldLabel(validation.error.issues[0].path)}: something there isn't valid yet.`;
   const input = draft.imageInput;
   const validSource =
     !input ||

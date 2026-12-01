@@ -271,3 +271,22 @@ describe('character recipes after edits', () => {
     );
   });
 });
+
+describe('character ids', () => {
+  it('never repeats an id after removing one character and adding another', () => {
+    const settings = characters();
+    const one = applyRegionalLayout({ ...settings, regions: [settings.regions[1]] }, 'side', 1);
+    const two = applyRegionalLayout(one, 'side', 2);
+    const ids = two.regions.map(region => region.id);
+    expect(new Set(ids).size).toBe(2);
+    expect(new Set(two.regions.map(region => region.name)).size).toBe(2);
+    expect(two.regions[0].positivePrompt).toBe('1boy, glasses');
+  });
+  it('heals layouts saved with two characters sharing an id', () => {
+    const settings = characters();
+    settings.regions[1] = { ...settings.regions[1], id: settings.regions[0].id };
+    const parsed = regionalPromptSettingsSchema.parse({ ...settings, enabled: false });
+    expect(new Set(parsed.regions.map(region => region.id)).size).toBe(2);
+    expect(parsed.regions[1].positivePrompt).toBe('1boy, glasses');
+  });
+});

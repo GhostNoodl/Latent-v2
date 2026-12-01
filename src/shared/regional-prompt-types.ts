@@ -54,34 +54,62 @@ export const regionalPromptRegionSchema = z
       ctx.addIssue({ code: 'custom', message: 'Every region must fit inside the canvas.' });
   });
 export type RegionalPromptRegion = z.infer<typeof regionalPromptRegionSchema>;
-export const regionalPromptSettingsSchema = z
-  .object({
-    enabled: z.boolean(),
-    regions: z.array(regionalPromptRegionSchema).max(REGIONAL_PROMPT_LIMITS.maxRegions),
-    /**
-     * Character layouts (v2). How much the shared scene prompt steps back inside
-     * each character's area, 0 to 1. Its presence switches on the v2 recipe:
-     * scene text joined to each character, LoRAs per character.
-     */
-    separation: z.number().finite().min(0).max(1).optional(),
-    /** Redo each character's area after the picture is made, with only its own prompt and LoRAs. */
-    touchUp: z
-      .object({ strength: z.number().finite().min(0.05).max(0.8) })
-      .strict()
-      .optional(),
-    /** The preset the layout started from, for the editor only. */
-    layout: z.enum(REGIONAL_LAYOUTS).optional(),
-  })
-  .strict()
-  .superRefine((settings, ctx) => {
-    if (new Set(settings.regions.map(region => region.id)).size !== settings.regions.length)
-      ctx.addIssue({ code: 'custom', message: 'Region IDs must be unique.' });
-    if (
-      settings.separation === undefined &&
-      (settings.touchUp || settings.regions.some(region => region.loras?.length))
-    )
-      ctx.addIssue({ code: 'custom', message: 'Character LoRAs and touch-ups need a character layout.' });
+/**
+ * Older builds could give two characters the same id (remove one, then add one),
+ * which blocked Generate even with Characters off. Later copies get a fresh id.
+ */
+export function repairRegionIds(input: unknown): unknown {
+  if (!input || typeof input !== 'object' || !Array.isArray((input as { regions?: unknown }).regions)) return input;
+  const regions = (input as { regions: unknown[] }).regions;
+  const seen = new Set<string>();
+  let changed = false;
+  const fixed = regions.map(region => {
+    if (!region || typeof region !== 'object') return region;
+    const id = (region as { id?: unknown }).id;
+    if (typeof id !== 'string') return region;
+    if (!seen.has(id)) {
+      seen.add(id);
+      return region;
+    }
+    changed = true;
+    let next = 2;
+    while (seen.has(`${id}_${next}`)) next++;
+    seen.add(`${id}_${next}`);
+    return { ...region, id: `${id}_${next}` };
   });
+  return changed ? { ...(input as object), regions: fixed } : input;
+}
+export const regionalPromptSettingsSchema = z.preprocess(
+  repairRegionIds,
+  z
+    .object({
+      enabled: z.boolean(),
+      regions: z.array(regionalPromptRegionSchema).max(REGIONAL_PROMPT_LIMITS.maxRegions),
+      /**
+       * Character layouts (v2). How much the shared scene prompt steps back inside
+       * each character's area, 0 to 1. Its presence switches on the v2 recipe:
+       * scene text joined to each character, LoRAs per character.
+       */
+      separation: z.number().finite().min(0).max(1).optional(),
+      /** Redo each character's area after the picture is made, with only its own prompt and LoRAs. */
+      touchUp: z
+        .object({ strength: z.number().finite().min(0.05).max(0.8) })
+        .strict()
+        .optional(),
+      /** The preset the layout started from, for the editor only. */
+      layout: z.enum(REGIONAL_LAYOUTS).optional(),
+    })
+    .strict()
+    .superRefine((settings, ctx) => {
+      if (new Set(settings.regions.map(region => region.id)).size !== settings.regions.length)
+        ctx.addIssue({ code: 'custom', message: 'Region IDs must be unique.' });
+      if (
+        settings.separation === undefined &&
+        (settings.touchUp || settings.regions.some(region => region.loras?.length))
+      )
+        ctx.addIssue({ code: 'custom', message: 'Character LoRAs and touch-ups need a character layout.' });
+    }),
+);
 export type RegionalPromptSettings = z.infer<typeof regionalPromptSettingsSchema>;
 
 export const regionalMaskAssetSchema = z
@@ -285,10 +313,21 @@ export function applyRegionalLayout(
         : layout === 'stack'
           ? columns(count).map(box => ({ x: 0, y: box.x, width: 1, height: box.width }))
           : columns(count);
+  const existing = settings.regions.slice(0, boxes.length);
+  const usedIds = new Set(existing.map(region => region.id));
+  const usedNames = new Set(existing.map(region => region.name));
   const regions = boxes.map((box, index) => {
-    const previous = settings.regions[index];
-    const fresh = character(`character_${NAMES[index].toLowerCase()}`, NAMES[index], box);
-    if (!previous) return fresh;
+    const previous = existing[index];
+    if (!previous) {
+      // A new character takes a letter nobody has yet, so ids never repeat
+      // (removing A and adding one back used to make a second "character_b").
+      const letter = NAMES.find(name => !usedIds.has(`character_${name.toLowerCase()}`) && !usedNames.has(name));
+      const id = letter ? `character_${letter.toLowerCase()}` : `character_${Math.random().toString(36).slice(2, 10)}`;
+      const name = letter ?? NAMES.find(item => !usedNames.has(item)) ?? NAMES[index];
+      usedIds.add(id);
+      usedNames.add(name);
+      return character(id, name, box);
+    }
     const { paint: _paint, ...kept } = previous;
     return { ...kept, ...box, feather: Math.max(previous.feather, 32) };
   });
