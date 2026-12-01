@@ -4,6 +4,7 @@ import {
   REGIONAL_PROMPT_LIMITS,
   activeRegionalPromptRegions,
   applyRegionalLayout,
+  repairRegionIds,
   createCharacterSettings,
   type RegionalLayout,
   type RegionalPromptRegion,
@@ -63,7 +64,17 @@ function PresetIcon({ id }: { id: RegionalLayout }) {
 }
 
 /** Characters: one prompt and LoRA set per person, placed with a quick layout. */
-export function Characters({ value, width, height, disabledReason, loras, backdropUrl, onChange }: CharactersProps) {
+export function Characters({
+  value: rawValue,
+  width,
+  height,
+  disabledReason,
+  loras,
+  backdropUrl,
+  onChange,
+}: CharactersProps) {
+  // Heal layouts saved by older builds with two characters sharing an id.
+  const value = repairRegionIds(rawValue) as RegionalPromptSettings | undefined;
   const enabled = Boolean(value?.enabled);
   const isCharacters = value?.separation !== undefined;
   const settings = value && isCharacters ? value : undefined;
