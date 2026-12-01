@@ -12,7 +12,9 @@ interface Backend {
   stop(): Promise<void>;
 }
 interface Queue {
-  jobs(): StudioJob[];
+  jobs(): readonly StudioJob[];
+  /** Cheaper than copying every job just to see if one is queued or running. */
+  hasActive?(): boolean;
   isProcessing(): boolean;
   isBackendIdle?(): boolean;
   withRuntimeMaintenance<T>(operation: () => Promise<T>, options: { allowRetainedJobs: boolean }): Promise<T>;
@@ -62,7 +64,7 @@ export class RuntimeUpdateCoordinator {
     if (this.queue.isBackendIdle?.() === false) return false;
     if (
       this.queue.isProcessing() ||
-      this.queue.jobs().some(activeJob) ||
+      (this.queue.hasActive?.() ?? this.queue.jobs().some(activeJob)) ||
       ['starting', 'installing'].includes(this.backend.status().state)
     )
       return false;
@@ -118,7 +120,7 @@ export class RuntimeUpdateCoordinator {
       const state = this.backend.status().state;
       if (['starting', 'installing'].includes(state))
         throw new Error('Wait for the engine to finish starting, then try again.');
-      const hasJobs = this.queue.jobs().some(activeJob);
+      const hasJobs = this.queue.hasActive?.() ?? this.queue.jobs().some(activeJob);
       // A cold-start recovery repairs the source before durable work can resume.
       // Later recovery may retain work only when the owned engine is stopped.
       const allowRetainedJobs =
@@ -130,6 +132,8 @@ export class RuntimeUpdateCoordinator {
         async () => {
           this.maintaining = true;
           let enteredMaintenance = false;
+          let failure: { error: unknown } | undefined;
+          let result: T | undefined;
           try {
             if (wasRunning) {
               const queue = await this.readOwned('/queue');
@@ -140,20 +144,32 @@ export class RuntimeUpdateCoordinator {
             }
             enteredMaintenance = true;
             await this.backend.stop();
-            return await operation();
-          } finally {
-            try {
-              if (enteredMaintenance && (this.status().recoveryRequired || !wasRunning)) await this.backend.stop();
-              else if (enteredMaintenance && this.backend.status().state !== 'ready') {
-                const current = this.status().current;
-                if (!current)
-                  throw new Error('The previous runtime identity is unavailable; start it after recovery in Settings.');
-                await this.startAndVerify(reviewedRuntimeSet(current.setId));
-              }
-            } finally {
-              this.maintaining = false;
-            }
+            result = await operation();
+          } catch (error) {
+            failure = { error };
           }
+          try {
+            if (enteredMaintenance && (this.status().recoveryRequired || !wasRunning)) await this.backend.stop();
+            else if (enteredMaintenance && this.backend.status().state !== 'ready') {
+              const current = this.status().current;
+              if (!current)
+                throw new Error('The previous runtime identity is unavailable; start it after recovery in Settings.');
+              await this.startAndVerify(reviewedRuntimeSet(current.setId));
+            }
+          } catch (restartError) {
+            // Keep the first problem visible: a failed restart after a failed update used to hide why the update failed.
+            failure = failure
+              ? {
+                  error: new Error(
+                    `${errorText(failure.error)} The engine also could not restart: ${errorText(restartError)}`,
+                  ),
+                }
+              : { error: restartError };
+          } finally {
+            this.maintaining = false;
+          }
+          if (failure) throw failure.error;
+          return result as T;
         },
         { allowRetainedJobs },
       );
@@ -220,3 +236,4 @@ export class RuntimeUpdateCoordinator {
     return objects;
   }
 }
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));

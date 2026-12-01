@@ -65,6 +65,11 @@ export class StudioStore {
     const row = this.db.prepare('SELECT value FROM state WHERE key=?').get(key);
     return row ? (JSON.parse(String(row.value)) as T) : structuredClone(fallback);
   }
+  /** The stored text for `key`, unparsed, so callers can tell cheaply whether it changed. */
+  stateText(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM state WHERE key=?').get(key);
+    return row ? String(row.value) : undefined;
+  }
   takeState(key: string): unknown {
     const row = this.db.prepare('DELETE FROM state WHERE key=? RETURNING value').get(key);
     return row ? JSON.parse(String(row.value)) : undefined;

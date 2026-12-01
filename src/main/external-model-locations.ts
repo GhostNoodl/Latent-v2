@@ -217,7 +217,9 @@ export class ExternalModelRegistry {
       const stat = await fsp.lstat(absolute, { bigint: true });
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1n)
         throw new Error('A selected read-only model was replaced by a link or non-file.');
-      const verified = await this.verify({ absolute, filename: asset.filename, stat }, true);
+      // Same size, times and file id as when it was last hashed means the same bytes: re-hashing a
+      // multi-gigabyte checkpoint on every Generate added seconds. Studio models work the same way.
+      const verified = await this.verify({ absolute, filename: asset.filename, stat });
       if (verified.sha256 !== asset.sha256)
         throw new Error(
           `The selected read-only model ${asset.filename} changed bytes. Its saved model hash was kept; choose the intended version before generating.`,

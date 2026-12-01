@@ -19,7 +19,7 @@ import {
   Settings2,
   X,
 } from 'lucide-react';
-import type { AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
+import type { ActionSnapshot, AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
 import type {
   CivitaiDownloadRequest,
   CivitaiModel,
@@ -161,7 +161,7 @@ export function CivitaiBrowser({
   onBack,
 }: {
   snapshot: AppSnapshot;
-  receive: (snapshot: AppSnapshot) => void;
+  receive: (snapshot: AppSnapshot | ActionSnapshot) => void;
   onUse: (model: ModelAsset) => void;
   onBack: () => void;
 }) {

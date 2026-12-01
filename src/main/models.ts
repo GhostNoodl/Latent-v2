@@ -585,8 +585,11 @@ export class ModelService {
         status: file.status,
       });
     }
-    this.assets = result.sort((a, b) => a.name.localeCompare(b.name));
-    this.changed();
+    const sorted = result.sort((a, b) => a.name.localeCompare(b.name));
+    // Generate rescans before every job; only tell the window when the list really changed.
+    const same = JSON.stringify(sorted) === JSON.stringify(this.assets);
+    this.assets = sorted;
+    if (!same) this.changed();
     return this.assets;
   }
   async update(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }) {

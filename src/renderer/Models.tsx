@@ -4,7 +4,7 @@ import { ModelMenu } from './ModelMenu';
 import { ModelArtwork, modelDisplayName } from './ModelPicker';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Boxes, ExternalLink, FileInput, Pencil, RefreshCw, Save, Search } from 'lucide-react';
-import type { AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
+import type { ActionSnapshot, AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
 import type { CollectionActions, CollectionSnapshot } from '../shared/collections-types';
 import { Busy, Field, Modal, Notice, bytes, type RunAction } from './ui';
 import { ModelLocationsUI } from './ModelLocationsUI';
@@ -23,7 +23,7 @@ export function Models({
   onCollectionChange,
 }: {
   snapshot: AppSnapshot;
-  receive: (snapshot: AppSnapshot) => void;
+  receive: (snapshot: AppSnapshot | ActionSnapshot) => void;
   run: RunAction;
   busy: Record<string, boolean>;
   onUse: (model: ModelAsset) => void;

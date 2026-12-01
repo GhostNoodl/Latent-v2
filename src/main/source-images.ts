@@ -512,10 +512,27 @@ export class SourceImageService {
     });
   }
 
+  /** A copy of the saved inventory that the caller may change and save back. */
   list(): SourceImageInventory {
-    const result = inventorySchema.parse(
-      this.store.getState<SourceImageInventory>(INDEX_KEY, { schemaVersion: 1, sources: [], masks: [] }),
+    return structuredClone(this.view());
+  }
+  /**
+   * The saved inventory, checked once per stored version and shared between calls. The window
+   * asks for it on every update, and re-checking hundreds of sources each time added up. Never
+   * change what it returns; use `list()` for that.
+   */
+  view(): SourceImageInventory {
+    const text = this.store.stateText(INDEX_KEY) ?? '';
+    if (this.checked?.text === text) return this.checked.inventory;
+    const inventory = this.validate(
+      text ? (JSON.parse(text) as SourceImageInventory) : { schemaVersion: 1, sources: [], masks: [] },
     );
+    this.checked = { text, inventory };
+    return inventory;
+  }
+  private checked?: { text: string; inventory: SourceImageInventory };
+  private validate(stored: SourceImageInventory): SourceImageInventory {
+    const result = inventorySchema.parse(stored);
     const sources = new Map(result.sources.map(source => [source.id, source]));
     const masks = new Map(result.masks.map(mask => [mask.id, mask]));
     if (sources.size !== result.sources.length || masks.size !== result.masks.length)

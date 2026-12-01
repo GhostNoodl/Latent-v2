@@ -4066,3 +4066,11 @@ body:has(.studio) {
 .studio .settings-pair form .button-row {
   margin-top: 0;
 }
+
+/* The end of a long image strip: loads the next tiles when scrolled near, or on click. */
+.studio .history-more-sentinel {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: center;
+  padding: 6px 0 2px;
+}
