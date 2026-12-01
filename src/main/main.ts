@@ -756,6 +756,7 @@ async function initialize() {
   );
   videoExtras = new VideoExtrasService(paths, broadcast);
   faceDetailer = new FaceDetailerService(paths, store, broadcast, sources);
+  void faceDetailer.removeOldVendors();
   segmentation = new SegmentationService(paths, store, broadcast, sources);
   civitai = new CivitaiCatalog(paths, store, models, broadcast, safeStorage);
 
