@@ -1910,6 +1910,14 @@
     {
       "from": "tests/wildcard-import.test.ts",
       "to": "tests/wildcard-import.test.ts"
+    },
+    {
+      "from": "src/renderer/AutoPickButton.tsx",
+      "to": "src/renderer/AutoPickButton.tsx"
+    },
+    {
+      "from": "tests/auto-pick-button.test.tsx",
+      "to": "tests/auto-pick-button.test.tsx"
     }
   ]
 }

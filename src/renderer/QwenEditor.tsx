@@ -11,7 +11,6 @@ import {
   ExternalLink,
   ImagePlus,
   LoaderCircle,
-  MousePointerClick,
   Pencil,
   Play,
   Plus,
@@ -48,6 +47,7 @@ import { actionErrorMessage as errorMessage } from '../shared/action-error';
 import { qwenConversationJobs } from './queue-view';
 import { EditPaint, type EditPaintHandle, type PaintTool } from './EditPaint';
 import { Popover } from './EditPopover';
+import { AutoPickButton } from './AutoPickButton';
 import './qwen-editor.css';
 import './edit-page.css';
 
@@ -230,6 +230,7 @@ export function QwenEditor({
   const [triesGroup, setTriesGroup] = useState<string>();
   const [menu, setMenu] = useState<string>();
   const [tool, setTool] = useState<PaintTool>('brush');
+  const pickTool = useCallback(() => setTool('pick'), []);
   const [brush, setBrush] = useState(46);
   const [painted, setPainted] = useState(false);
   const [imageError, setImageError] = useState('');
@@ -1245,7 +1246,6 @@ export function QwenEditor({
 
   const empty = !creating && !source && !inputRecord;
   const references = (draft?.references ?? []).map(ref => sources.find(item => item.id === ref.sourceId));
-  const segmentationReady = ['ready', 'stopped', 'starting', 'segmenting'].includes(snapshot.segmentation?.state ?? '');
   const statusText =
     !snapshot.backend || snapshot.backend.state !== 'ready'
       ? 'Start the engine to edit.'
@@ -1309,21 +1309,12 @@ export function QwenEditor({
               >
                 <Eraser size={15} />
               </button>
-              <button
-                type="button"
-                className={tool === 'pick' ? 'on' : ''}
-                title={
-                  segmentationReady
-                    ? 'Auto pick: click a thing to paint it'
-                    : 'Auto pick needs Smart select. Set it up from a picture in Create first.'
-                }
-                aria-label="Auto pick"
-                aria-pressed={tool === 'pick'}
-                disabled={!segmentationReady}
-                onClick={() => setTool('pick')}
-              >
-                {pending.pick ? <LoaderCircle className="spin" size={15} /> : <MousePointerClick size={15} />}
-              </button>
+              <AutoPickButton
+                status={snapshot.segmentation}
+                active={tool === 'pick'}
+                busy={Boolean(pending.pick)}
+                onPick={pickTool}
+              />
               <label className="ed-size">
                 Brush
                 <input

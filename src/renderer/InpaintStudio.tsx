@@ -8,7 +8,6 @@ import {
   FlipHorizontal2,
   ImagePlus,
   LoaderCircle,
-  MousePointerClick,
   Paintbrush,
   Pencil,
   Play,
@@ -37,6 +36,7 @@ import { actionErrorMessage as errorMessage } from '../shared/action-error';
 import { CompareImage } from './CompareImage';
 import { EditPaint, type EditPaintHandle, type PaintTool } from './EditPaint';
 import { Popover } from './EditPopover';
+import { AutoPickButton } from './AutoPickButton';
 import { Notice } from './ui';
 import { ModelArtwork, ModelPicker, modelDisplayName } from './ModelPicker';
 import './edit-page.css';
@@ -138,6 +138,7 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
   const [compare, setCompare] = useState<GenerationRecord>();
   const [menu, setMenu] = useState<string>();
   const [tool, setTool] = useState<PaintTool>('brush');
+  const pickTool = useCallback(() => setTool('pick'), []);
   const [brush, setBrush] = useState(46);
   const [painted, setPainted] = useState(false);
   const [pending, setPending] = useState<Record<string, boolean>>({});
@@ -272,7 +273,6 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
     return () => observer.disconnect();
   }, [baseSize?.width, baseSize?.height]);
 
-  const segmentationReady = ['ready', 'stopped', 'starting', 'segmenting'].includes(snapshot.segmentation?.state ?? '');
   const engineReady = snapshot.backend.state === 'ready';
   const busy = pending.source || pending.queue;
   const showingResult = Boolean(shown) && view === 'after';
@@ -464,21 +464,12 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
                 <Icon size={15} />
               </button>
             ))}
-            <button
-              type="button"
-              className={tool === 'pick' ? 'on' : ''}
-              title={
-                segmentationReady
-                  ? 'Auto pick: click a thing to paint it'
-                  : 'Auto pick needs Smart select. Set it up in Create first.'
-              }
-              aria-label="Auto pick"
-              aria-pressed={tool === 'pick'}
-              disabled={!segmentationReady}
-              onClick={() => setTool('pick')}
-            >
-              {pending.pick ? <LoaderCircle className="spin" size={15} /> : <MousePointerClick size={15} />}
-            </button>
+            <AutoPickButton
+              status={snapshot.segmentation}
+              active={tool === 'pick'}
+              busy={Boolean(pending.pick)}
+              onPick={pickTool}
+            />
             <label className="ed-size">
               Brush
               <input

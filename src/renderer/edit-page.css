@@ -378,7 +378,8 @@
   border: 1px solid var(--border);
   flex: none;
 }
-.studio .ed-tools > button {
+.studio .ed-tools > button,
+.studio .ed-tools > .ed-anchor > button {
   width: 30px;
   height: 28px;
   border-radius: 7px;
@@ -389,9 +390,29 @@
   color: var(--muted);
   cursor: pointer;
 }
-.studio .ed-tools > button.on {
+.studio .ed-tools > button.on,
+.studio .ed-tools > .ed-anchor > button.on {
   background: var(--soft);
   color: var(--accent);
+}
+.studio .ed-autopick {
+  width: 280px;
+  gap: 10px;
+}
+.studio .ed-autopick small {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.studio .ed-autopick progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.studio .ed-autopick .ed-autopick-error {
+  color: var(--danger, #e5484d);
+}
+.studio .ed-autopick .ed-btn {
+  justify-content: center;
 }
 .studio .ed-size {
   display: flex;
