@@ -6,7 +6,7 @@ import { AssistantSettings } from './assistant/AssistantSettings';
 import { PackageSetupStorage } from './PackageSetupStorage';
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { ArrowUpRight, Check, ChevronRight, Copy, Download, Play, RotateCcw, Square, Wrench } from 'lucide-react';
-import type { AppSettings, AppSnapshot } from '../shared/types';
+import type { ActionSnapshot, AppSettings, AppSnapshot } from '../shared/types';
 import { DEFAULT_SETTINGS } from '../shared/defaults';
 import { ENHANCE_MAX_SIDE_LARGE, hasLargeVram, usesExtraVram } from '../shared/vram';
 import { DEFAULT_IMAGE_VERSIONS } from '../shared/image-versions';
@@ -152,7 +152,7 @@ export function StudioSettings({
 }: {
   snapshot: AppSnapshot;
   onSetup?: () => void;
-  receive: (snapshot: AppSnapshot) => void;
+  receive: (snapshot: AppSnapshot | ActionSnapshot) => void;
   run: RunAction;
   busy: Record<string, boolean>;
   hardwareActions: Omit<HardwareRecommendationsProps, 'status' | 'busy'>;

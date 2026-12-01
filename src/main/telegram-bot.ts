@@ -98,7 +98,7 @@ export interface TelegramBotPorts {
   queueVideo?(draft: VideoDraft): Promise<VideoJob>;
   readVideo?(recordId: string): Promise<Buffer>;
   queue(draft: GenerationDraft): Promise<GenerationJob>;
-  jobs(): StudioJob[];
+  jobs(): readonly StudioJob[];
   cancel(id: string): Promise<void>;
   backend(): BackendStatus;
   /** Why the studio cannot queue right now (closing, moving storage), if anything. */

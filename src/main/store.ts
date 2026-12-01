@@ -40,6 +40,8 @@ export class StudioStore {
     rowTime: Map<string, string>;
     byJob?: Map<string, GenerationRecord[]>;
   };
+  /** Engine fingerprints by hash. Thousands of images share a handful, so each is stored and parsed once. */
+  private identityData = new Map<string, unknown>();
   private settingsCache?: AppSettings;
   private presetCache?: Preset[];
   /** Bumps whenever the image library changes, so callers can skip work when it has not. */
@@ -53,7 +55,8 @@ export class StudioStore {
       CREATE TABLE IF NOT EXISTS records (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, created_at TEXT NOT NULL, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS video_records (id TEXT PRIMARY KEY, job_id TEXT NOT NULL, created_at TEXT NOT NULL, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS presets (id TEXT PRIMARY KEY, value TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS model_metadata (id TEXT PRIMARY KEY, value TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS model_metadata (id TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS runtime_identities (sha256 TEXT PRIMARY KEY, value TEXT NOT NULL);`);
     // The Darkroom look is dark with an amber accent. Move existing studios over once; Settings can switch back.
     if (!this.getState('darkroomLook', false)) {
       const stored = this.getState<Record<string, unknown> | null>('settings', null);
@@ -64,6 +67,11 @@ export class StudioStore {
   getState<T>(key: string, fallback: T): T {
     const row = this.db.prepare('SELECT value FROM state WHERE key=?').get(key);
     return row ? (JSON.parse(String(row.value)) as T) : structuredClone(fallback);
+  }
+  /** The stored text for `key`, unparsed, so callers can tell cheaply whether it changed. */
+  stateText(key: string): string | undefined {
+    const row = this.db.prepare('SELECT value FROM state WHERE key=?').get(key);
+    return row ? String(row.value) : undefined;
   }
   takeState(key: string): unknown {
     const row = this.db.prepare('DELETE FROM state WHERE key=? RETURNING value').get(key);
@@ -223,8 +231,9 @@ export class StudioStore {
   }
   private loadRecords() {
     if (!this.recordCache) {
-      const rows = this.db.prepare('SELECT created_at,value FROM records ORDER BY created_at DESC, id DESC').all();
-      const list = rows.map(row => JSON.parse(String(row.value)) as GenerationRecord);
+      const rows = this.db.prepare('SELECT id,created_at,value FROM records ORDER BY created_at DESC, id DESC').all();
+      const list = rows.map(row => this.decodeRecord(String(row.value)));
+      this.shareRecordIdentities(rows, list);
       if (freezeCached) for (const record of list) deepFreeze(record);
       this.recordCache = {
         list,
@@ -244,8 +253,80 @@ export class StudioStore {
       throw new Error('This image is no longer in your history. Select another image to remember its preview.');
     this.setState('preview.selectedRecordId', id);
   }
+  /**
+   * Each image used to carry its own 5–6 KB copy of the engine fingerprint, about a third of the
+   * library. The fingerprint now lives once in runtime_identities and records point at it by hash.
+   */
+  private encodeRecord(record: GenerationRecord): string {
+    const identity = record.runtimeIdentity;
+    if (!identity?.data || typeof identity.sha256 !== 'string') return JSON.stringify(record);
+    const data = JSON.stringify(identity.data);
+    const stored = this.db.prepare('SELECT value FROM runtime_identities WHERE sha256=?').get(identity.sha256);
+    if (!stored) this.db.prepare('INSERT INTO runtime_identities(sha256,value) VALUES(?,?)').run(identity.sha256, data);
+    else if (String(stored.value) !== data) return JSON.stringify(record); // Same hash, other bytes: keep it inline.
+    const { data: _data, ...pointer } = identity;
+    return JSON.stringify({ ...record, runtimeIdentity: pointer });
+  }
+  private decodeRecord(text: string): GenerationRecord {
+    const record = JSON.parse(text) as GenerationRecord;
+    const identity = record.runtimeIdentity as Partial<NonNullable<GenerationRecord['runtimeIdentity']>> | undefined;
+    if (identity && identity.data === undefined) {
+      const data = identity.sha256 ? this.sharedIdentity(identity.sha256) : undefined;
+      if (data === undefined) delete record.runtimeIdentity;
+      else record.runtimeIdentity = { ...identity, data } as GenerationRecord['runtimeIdentity'];
+    }
+    return record;
+  }
+  private sharedIdentity(sha256: string): unknown {
+    if (!this.identityData.has(sha256)) {
+      const row = this.db.prepare('SELECT value FROM runtime_identities WHERE sha256=?').get(sha256);
+      if (!row) return undefined;
+      this.identityData.set(sha256, JSON.parse(String(row.value)));
+    }
+    return this.identityData.get(sha256);
+  }
+  /** One-time move of older records' inline fingerprints into the shared table. */
+  private shareRecordIdentities(rows: Record<string, unknown>[], list: GenerationRecord[]) {
+    if (this.getState('records.sharedIdentities', false)) {
+      this.useSharedIdentityObjects(list);
+      return;
+    }
+    this.jobTransaction(() => {
+      // Where one hash was saved with differing bytes, the most common version becomes the shared one.
+      const counts = new Map<string, Map<string, number>>();
+      for (const record of list) {
+        const identity = record.runtimeIdentity;
+        if (!identity?.data) continue;
+        const versions = counts.get(identity.sha256) ?? new Map<string, number>();
+        const data = JSON.stringify(identity.data);
+        versions.set(data, (versions.get(data) ?? 0) + 1);
+        counts.set(identity.sha256, versions);
+      }
+      const insert = this.db.prepare('INSERT OR IGNORE INTO runtime_identities(sha256,value) VALUES(?,?)');
+      for (const [sha256, versions] of counts) insert.run(sha256, [...versions].sort((a, b) => b[1] - a[1])[0][0]);
+      rows.forEach((row, i) => {
+        const record = list[i];
+        if (!record.runtimeIdentity?.data || !String(row.value).includes('"data"')) return;
+        const encoded = this.encodeRecord(record);
+        if (encoded.length < String(row.value).length)
+          this.db.prepare('UPDATE records SET value=? WHERE id=?').run(encoded, String(row.id));
+      });
+      this.setState('records.sharedIdentities', true);
+    });
+    this.useSharedIdentityObjects(list);
+  }
+  /** Records with the same fingerprint share one object, which also keeps window updates small. */
+  private useSharedIdentityObjects(list: GenerationRecord[]) {
+    for (const record of list) {
+      const identity = record.runtimeIdentity;
+      if (!identity?.data) continue;
+      const shared = this.sharedIdentity(identity.sha256);
+      if (shared !== undefined && JSON.stringify(shared) === JSON.stringify(identity.data))
+        record.runtimeIdentity = { ...identity, data: shared as typeof identity.data };
+    }
+  }
   saveRecord(record: GenerationRecord) {
-    const encoded = JSON.stringify(record);
+    const encoded = this.encodeRecord(record);
     this.db
       .prepare(
         'INSERT INTO records(id,job_id,created_at,value) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET value=excluded.value',
@@ -255,7 +336,7 @@ export class StudioStore {
     const cache = this.recordCache;
     if (!cache) return;
     // A private copy, so later edits to the caller's object cannot leak into the cache.
-    const cached = JSON.parse(encoded) as GenerationRecord;
+    const cached = this.decodeRecord(encoded);
     cache.byJob = undefined;
     if (freezeCached) deepFreeze(cached);
     const existing = cache.byId.get(record.id);

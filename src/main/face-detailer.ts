@@ -1,5 +1,6 @@
 import { storageBoundary } from './storage-locations';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -34,6 +35,17 @@ const markerSchema = z
   })
   .strict();
 type Marker = z.infer<typeof markerSchema>;
+/** A warm detector closes after this long without a picture, giving its memory back. */
+const WORKER_IDLE_MS = 3 * 60_000;
+interface DetectorWorker {
+  child: ChildProcess;
+  profile: FaceDetectionRequest['profile'];
+  python: string;
+  output: string;
+  errorText: string;
+  pending?: { finish(error?: Error, value?: unknown): void };
+  idle?: NodeJS.Timeout;
+}
 export function faceDetailerPaths(paths: AppPaths) {
   const root = path.join(paths.runtime, 'face-detailer');
   return {
@@ -279,6 +291,7 @@ export class FaceDetailerService {
       receivedBefore += asset.bytes;
     }
     signal.throwIfAborted();
+    this.stopWorker();
     const stage = path.join(this.files.root, `vendor-stage-${randomUUID()}`);
     await fs.promises.mkdir(stage);
     await extractFaceWheel(downloaded[0], stage, signal);
@@ -298,11 +311,26 @@ export class FaceDetailerService {
     const temporary = `${this.files.marker}.${randomUUID()}.tmp`;
     await fs.promises.writeFile(temporary, JSON.stringify(marker), { flag: 'wx' });
     await fs.promises.rename(temporary, this.files.marker);
+    await this.removeOldVendors();
     this.update({
       state: 'ready',
       message: 'CPU face detection is installed. Choose the matching face style and review detections.',
       installProgress: 100,
     });
+  }
+  /** Earlier installs set their files aside instead of deleting them; those copies were never cleaned up. */
+  async removeOldVendors() {
+    const names = await fs.promises.readdir(this.files.root).catch(() => [] as string[]);
+    for (const name of names)
+      if (/^vendor(\.previous-|-stage-)[0-9a-f-]{36}$/.test(name)) {
+        const folder = path.join(this.files.root, name);
+        try {
+          this.assertPrivate(folder);
+          await fs.promises.rm(folder, { recursive: true, force: true });
+        } catch {
+          /* Best effort: a locked copy is tried again next start. */
+        }
+      }
   }
   async cancelSetup() {
     this.setupAbort?.abort(new Error('Face-detector setup canceled.'));
@@ -331,6 +359,8 @@ export class FaceDetailerService {
     ]);
     if (stamp !== this.verifiedStamp) {
       this.verifiedStamp = undefined;
+      // A warm worker loaded the files as they were; changed files mean a fresh one.
+      this.stopWorker();
       const actual = await this.inventory(this.files.vendor, signal);
       if (
         Object.keys(actual).length !== Object.keys(marker.files).length ||
@@ -450,6 +480,11 @@ export class FaceDetailerService {
     });
     return structuredClone(receipt);
   }
+  /**
+   * Finds faces with a detector worker that stays running between pictures. Starting Python and
+   * loading OpenCV, torch and the model took a few seconds per picture; a warm worker answers in
+   * well under a second. It is bound to one detector style and closes after a few idle minutes.
+   */
   private runWorker(
     filename: string,
     width: number,
@@ -457,79 +492,37 @@ export class FaceDetailerService {
     request: FaceDetectionRequest,
     signal: AbortSignal,
   ): Promise<unknown> {
-    const model = FACE_DETAILER_RELEASE[request.profile];
-    const env = {
-      ...runtimeEnvironment(this.paths),
-      CUDA_VISIBLE_DEVICES: '-1',
-      OPENCV_OPENCL_RUNTIME: 'disabled',
-      OMP_NUM_THREADS: '2',
-      OPENBLAS_NUM_THREADS: '2',
-      PYTHONDONTWRITEBYTECODE: '1',
-    };
+    signal.throwIfAborted();
+    if (this.worker && (this.worker.profile !== request.profile || this.worker.python !== this.paths.python))
+      this.stopWorker();
+    const worker = this.worker ?? this.startWorker(request.profile);
+    if (worker.idle) clearTimeout(worker.idle);
+    worker.idle = undefined;
     return new Promise((resolve, reject) => {
-      signal.throwIfAborted();
-      const child = spawn(
-        this.paths.python,
-        [
-          '-I',
-          '-B',
-          '-u',
-          this.files.worker,
-          this.paths.root,
-          this.files.vendor,
-          path.join(this.files.models, model.filename),
-          model.sha256,
-          String(process.pid),
-        ],
-        { cwd: this.files.root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
-      );
-      this.child = child;
-      let output = '';
-      let errorText = '';
-      let failure: Error | undefined;
-      const stop = (reason: Error) => {
-        failure ??= reason;
-        child.kill();
-      };
-      const abort = () => stop(new Error('Face detection canceled.'));
-      const timer = setTimeout(() => stop(new Error('CPU face detection exceeded its two-minute limit.')), 120000);
-      signal.addEventListener('abort', abort, { once: true });
-      child.stdout.on('data', (data: Buffer) => {
-        if (failure) return;
-        if (Buffer.byteLength(output) + data.length > 256 * 1024) {
-          stop(new Error('The face detector exceeded its output limit.'));
-          return;
-        }
-        output += data.toString('utf8');
-      });
-      child.stderr.on('data', (data: Buffer) => {
-        errorText = (errorText + data.toString('utf8')).slice(-16000);
-      });
-      child.on('error', error => {
-        failure = error;
-      });
-      child.on('close', code => {
+      const finish = (error?: Error, value?: unknown) => {
         clearTimeout(timer);
         signal.removeEventListener('abort', abort);
-        if (this.child === child) this.child = undefined;
-        if (errorText) {
-          this.update({ logTail: errorText.split(/\r?\n/).filter(Boolean).slice(-30) });
-          void fs.promises.appendFile(this.files.log, errorText).catch(() => undefined);
+        worker.pending = undefined;
+        if (error) reject(error);
+        else {
+          resolve(value);
+          if (this.worker === worker)
+            worker.idle = setTimeout(() => {
+              if (this.worker === worker) this.stopWorker();
+            }, WORKER_IDLE_MS);
+          worker.idle?.unref?.();
         }
-        if (failure || code !== 0) {
-          reject(failure ?? new Error(errorText.trim() || `Face detector exited with code ${code}.`));
-          return;
-        }
-        try {
-          resolve(JSON.parse(output));
-        } catch {
-          reject(new Error('The face detector returned invalid data.'));
-        }
-      });
-      child.stdin.on('error', error => {
-        failure ??= error;
-      });
-      child.stdin.end(
+      };
+      const fail = (error: Error) => {
+        // A stuck or canceled request leaves the worker in an unknown state: start fresh next time.
+        if (this.worker === worker) this.stopWorker();
+        finish(error);
+      };
+      const abort = () => fail(new Error('Face detection canceled.'));
+      const timer = setTimeout(() => fail(new Error('CPU face detection exceeded its two-minute limit.')), 120000);
+      signal.addEventListener('abort', abort, { once: true });
+      worker.pending = { finish };
+      worker.child.stdin?.write(
         JSON.stringify({
           filename,
           sha256: request.sourceSha256,
@@ -540,6 +533,90 @@ export class FaceDetailerService {
         }) + '\n',
       );
     });
+  }
+  private worker?: DetectorWorker;
+  private startWorker(profile: FaceDetectionRequest['profile']): DetectorWorker {
+    const model = FACE_DETAILER_RELEASE[profile];
+    const threads = String(Math.max(2, Math.min(8, Math.floor(os.availableParallelism() / 2))));
+    const env = {
+      ...runtimeEnvironment(this.paths),
+      CUDA_VISIBLE_DEVICES: '-1',
+      OPENCV_OPENCL_RUNTIME: 'disabled',
+      OMP_NUM_THREADS: threads,
+      OPENBLAS_NUM_THREADS: threads,
+      PYTHONDONTWRITEBYTECODE: '1',
+    };
+    const child = spawn(
+      this.paths.python,
+      [
+        '-I',
+        '-B',
+        '-u',
+        this.files.worker,
+        this.paths.root,
+        this.files.vendor,
+        path.join(this.files.models, model.filename),
+        model.sha256,
+        String(process.pid),
+        threads,
+      ],
+      { cwd: this.files.root, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    const worker: DetectorWorker = { child, profile, python: this.paths.python, output: '', errorText: '' };
+    this.worker = worker;
+    child.stdout.on('data', (data: Buffer) => {
+      worker.output += data.toString('utf8');
+      if (worker.output.length > 256 * 1024) {
+        worker.pending?.finish(new Error('The face detector exceeded its output limit.'));
+        if (this.worker === worker) this.stopWorker();
+        return;
+      }
+      let newline: number;
+      while ((newline = worker.output.indexOf('\n')) >= 0) {
+        const line = worker.output.slice(0, newline).trim();
+        worker.output = worker.output.slice(newline + 1);
+        if (!line) continue;
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          worker.pending?.finish(new Error('The face detector returned invalid data.'));
+          continue;
+        }
+        const problem = (parsed as { error?: unknown })?.error;
+        if (typeof problem === 'string') worker.pending?.finish(new Error(problem));
+        else worker.pending?.finish(undefined, parsed);
+      }
+    });
+    child.stderr.on('data', (data: Buffer) => {
+      const text = data.toString('utf8');
+      worker.errorText = (worker.errorText + text).slice(-16000);
+      void fs.promises.appendFile(this.files.log, text).catch(() => undefined);
+    });
+    child.stdin.on('error', () => undefined);
+    child.on('error', error => {
+      if (this.worker === worker) this.worker = undefined;
+      worker.pending?.finish(error);
+    });
+    child.on('close', code => {
+      if (worker.idle) clearTimeout(worker.idle);
+      if (this.worker === worker) this.worker = undefined;
+      if (this.child === child) this.child = undefined;
+      if (worker.errorText) this.update({ logTail: worker.errorText.split(/\r?\n/).filter(Boolean).slice(-30) });
+      worker.pending?.finish(
+        new Error(worker.errorText.trim().split(/\r?\n/).pop() || `Face detector exited with code ${code}.`),
+      );
+    });
+    this.child = child;
+    return worker;
+  }
+  private stopWorker() {
+    const worker = this.worker;
+    this.worker = undefined;
+    if (!worker) return;
+    if (worker.idle) clearTimeout(worker.idle);
+    worker.child.stdin?.end();
+    worker.child.kill();
   }
   async cancelDetection() {
     this.detectionAbort?.abort(new Error('Face detection canceled.'));
@@ -716,5 +793,6 @@ export class FaceDetailerService {
   async dispose() {
     this.disposed = true;
     await Promise.all([this.cancelSetup(), this.cancelDetection()]);
+    this.stopWorker();
   }
 }

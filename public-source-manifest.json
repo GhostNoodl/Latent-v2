@@ -1918,6 +1918,10 @@
     {
       "from": "tests/auto-pick-button.test.tsx",
       "to": "tests/auto-pick-button.test.tsx"
+    },
+    {
+      "from": "tests/face-detector-worker.test.ts",
+      "to": "tests/face-detector-worker.test.ts"
     }
   ]
 }

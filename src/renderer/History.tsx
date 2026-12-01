@@ -38,6 +38,9 @@ import {
   type ImageVersionSettings,
 } from '../shared/image-versions';
 
+/** Tiles a scrolling strip adds at a time. */
+const STRIP_CHUNK = 60;
+
 function HistoryThumbnail({ src, alt }: { src: string; alt: string }) {
   const [status, setStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
   const [attempt, setAttempt] = useState(0);
@@ -204,7 +207,28 @@ export function History({
     return [record, ...group.versions.filter(version => version.id !== record.id && !grouping.has(version.id))];
   };
   const safePage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
-  const visible = scrollable ? filtered : filtered.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  // A scrolling strip draws a screenful at a time and grows as you near its end, so a library of
+  // thousands of pictures does not redraw every tile on each progress tick.
+  const [stripLength, setStripLength] = useState(STRIP_CHUNK);
+  const selectedAt = scrollable && shownSelection ? filtered.findIndex(record => record.id === shownSelection) : -1;
+  const stripShown = Math.max(stripLength, selectedAt + 1);
+  const visible = scrollable
+    ? filtered.slice(0, stripShown)
+    : filtered.slice(safePage * pageSize, (safePage + 1) * pageSize);
+  const stripEnd = useRef<HTMLDivElement>(null);
+  const moreInStrip = scrollable && stripShown < filtered.length;
+  useEffect(() => {
+    const end = stripEnd.current;
+    if (!moreInStrip || !end || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(
+      entries => {
+        if (entries.some(entry => entry.isIntersecting)) setStripLength(length => length + STRIP_CHUNK);
+      },
+      { rootMargin: '600px' },
+    );
+    observer.observe(end);
+    return () => observer.disconnect();
+  }, [moreInStrip, stripShown]);
   const canCompare = (record: GenerationRecord) =>
     Boolean(
       onCompare &&
@@ -481,6 +505,13 @@ export function History({
               </button>
             </article>
           ))}
+          {moreInStrip && (
+            <div ref={stripEnd} className="history-more-sentinel" aria-hidden="true">
+              <button type="button" className="text-button" onClick={() => setStripLength(stripShown + STRIP_CHUNK)}>
+                Show more
+              </button>
+            </div>
+          )}
         </div>
       ) : (
         <div className="history-empty">

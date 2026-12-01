@@ -363,6 +363,11 @@ export interface ModelDownloadRequest {
   provenance?: ModelProvenance;
   civitai?: CivitaiProvenance;
 }
+/**
+ * What an action hands back: everything except the image library and the job list. Those can be
+ * tens of megabytes, so they only arrive with the first snapshot and then as pushed changes.
+ */
+export type ActionSnapshot = Omit<AppSnapshot, 'history' | 'jobs'>;
 export interface AppSnapshot {
   setupActivity?: import('./setup-activity').SetupActivity[];
   appUpdates?: AppUpdateStatus;
@@ -447,7 +452,7 @@ export interface LatentAPI {
     profileId: string;
     draft: GenerationDraft;
   }): Promise<HardwareProfileApplication>;
-  applyHardwareBackendRecommendation(reportId: string): Promise<AppSnapshot>;
+  applyHardwareBackendRecommendation(reportId: string): Promise<ActionSnapshot>;
   getJobMemoryAdvice(jobId: string): Promise<HardwareOomAdvice>;
   setupFaceDetailer(repair?: boolean): Promise<void>;
   cancelFaceDetailerSetup(): Promise<void>;
@@ -494,7 +499,7 @@ export interface LatentAPI {
   exportWildcards(entries: Record<string, string[]>): Promise<{ folder: string; files: number } | null>;
   setupUpscaler(repair?: boolean): Promise<void>;
   cancelUpscaler(): Promise<void>;
-  fetchModelCivitaiMetadata(modelId: string): Promise<AppSnapshot>;
+  fetchModelCivitaiMetadata(modelId: string): Promise<ActionSnapshot>;
   civitaiSearch(request: CivitaiSearchRequest): Promise<CivitaiReadResult<CivitaiSearchPage>>;
   civitaiDetail(modelId: number): Promise<CivitaiReadResult<CivitaiModel>>;
   civitaiDownload(request: CivitaiDownloadRequest): Promise<ModelAsset>;
@@ -535,12 +540,12 @@ export interface LatentAPI {
   getAssistantConversation(target: 'image' | 'video'): Promise<AssistantConversation | null>;
   saveAssistantConversation(conversation: AssistantConversation, target: 'image' | 'video'): Promise<void>;
   copyText(text: string): Promise<void>;
-  dismissActivity(scope: 'queue' | 'notifications', keys: string[] | null): Promise<AppSnapshot>;
+  dismissActivity(scope: 'queue' | 'notifications', keys: string[] | null): Promise<ActionSnapshot>;
   getSnapshot(): Promise<AppSnapshot>;
   changeStorageLocation(kind: 'models' | 'outputs'): Promise<void>;
   saveDraft(draft: GenerationDraft): Promise<void>;
   savePreviewSelection(recordId: string | null): Promise<void>;
-  updateSettings(settings: Partial<AppSettings>): Promise<AppSnapshot>;
+  updateSettings(settings: Partial<AppSettings>): Promise<ActionSnapshot>;
   setupBackend(): Promise<void>;
   startBackend(): Promise<void>;
   stopBackend(): Promise<void>;
@@ -548,10 +553,10 @@ export interface LatentAPI {
   installSageAttention(): Promise<void>;
   installSolAttention(): Promise<void>;
   openComfyUI(): Promise<void>;
-  refreshModels(): Promise<AppSnapshot>;
-  importModels(kind: ModelKind): Promise<AppSnapshot>;
-  deleteModel(request: { modelId: string; expectedSha256: string }): Promise<AppSnapshot>;
-  updateModel(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }): Promise<AppSnapshot>;
+  refreshModels(): Promise<ActionSnapshot>;
+  importModels(kind: ModelKind): Promise<ActionSnapshot>;
+  deleteModel(request: { modelId: string; expectedSha256: string }): Promise<ActionSnapshot>;
+  updateModel(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }): Promise<ActionSnapshot>;
   downloadModel(request: ModelDownloadRequest): Promise<void>;
   cancelDownload(id: string): Promise<void>;
   queueGeneration(draft: GenerationDraft): Promise<GenerationJob>;
@@ -560,8 +565,8 @@ export interface LatentAPI {
   queueVideo(draft: VideoDraft): Promise<VideoJob>;
   retryVideoSave(id: string): Promise<void>;
   reorderJobs(ids: string[]): Promise<void>;
-  savePreset(preset: Preset): Promise<AppSnapshot>;
-  deletePreset(id: string): Promise<AppSnapshot>;
+  savePreset(preset: Preset): Promise<ActionSnapshot>;
+  deletePreset(id: string): Promise<ActionSnapshot>;
   copyOutput(id: string): Promise<void>;
   /** Puts the image file itself on the clipboard, so it pastes as a file (Windows). */
   copyOutputFile(id: string): Promise<void>;

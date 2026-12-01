@@ -120,3 +120,51 @@ it('moves an existing studio to the dark amber look once, then respects later ch
   store.saveSettings({ theme: 'light', accent: 'rose' });
   expect(open(file).store.settings()).toMatchObject({ theme: 'light', accent: 'rose' });
 });
+
+describe('shared engine fingerprints', () => {
+  const identity = (sha: string, python: string) => ({
+    schema: 1,
+    sha256: sha.repeat(64),
+    observedAt: '2026-10-18T10:00:00.000Z',
+    data: { python: { version: python } },
+  });
+  const withIdentity = (id: string, minute: number, sha: string, python = '3.12') =>
+    ({ ...record(id, 'job', minute), runtimeIdentity: identity(sha, python) }) as unknown as GenerationRecord;
+
+  it('stores each fingerprint once and gives records the full value back', () => {
+    const { store, file } = open();
+    store.records();
+    store.saveRecord(withIdentity('a', 1, 'a'));
+    store.saveRecord(withIdentity('b', 2, 'a'));
+    const reopened = open(file).store.records();
+    expect(reopened.map(item => item.runtimeIdentity)).toEqual([identity('a', '3.12'), identity('a', '3.12')]);
+    expect(reopened[0].runtimeIdentity!.data).toBe(reopened[1].runtimeIdentity!.data);
+    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(file);
+    expect(String(db.prepare("SELECT value FROM records WHERE id='a'").get()!.value)).not.toContain('python');
+    db.close();
+  });
+
+  it('moves older inline fingerprints over once, keeping a clashing one inline', () => {
+    const { store, file } = open();
+    stores.splice(stores.indexOf(store), 1);
+    store.close();
+    const { DatabaseSync } = require('node:sqlite') as typeof import('node:sqlite');
+    const db = new DatabaseSync(file);
+    db.exec("DELETE FROM state WHERE key='records.sharedIdentities'");
+    const insert = db.prepare('INSERT INTO records(id,job_id,created_at,value) VALUES(?,?,?,?)');
+    for (const item of [withIdentity('a', 1, 'b'), withIdentity('b', 2, 'b'), withIdentity('c', 3, 'b', 'other')])
+      insert.run(item.id, item.jobId, item.createdAt, JSON.stringify(item));
+    db.close();
+    const list = open(file).store.records();
+    expect(list.map(item => (item.runtimeIdentity!.data as { python: { version: string } }).python.version)).toEqual([
+      'other',
+      '3.12',
+      '3.12',
+    ]);
+    const check = new DatabaseSync(file);
+    const inline = check.prepare("SELECT count(*) n FROM records WHERE value LIKE '%python%'").get()!.n;
+    check.close();
+    expect(Number(inline)).toBe(1);
+  });
+});

@@ -20,7 +20,13 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { droppedImage, imageDropProps, sourceFromDrop, startRecordDrag, type DroppedImage } from './image-drag';
-import { isImageJob, type AppSnapshot, type GenerationDraft, type GenerationRecord } from '../shared/types';
+import {
+  isImageJob,
+  type ActionSnapshot,
+  type AppSnapshot,
+  type GenerationDraft,
+  type GenerationRecord,
+} from '../shared/types';
 import type { SourceImageAsset } from '../shared/source-types';
 import { DEFAULT_DRAFT, SAMPLERS, SCHEDULERS } from '../shared/defaults';
 import {
@@ -44,7 +50,7 @@ import './inpaint-studio.css';
 
 export interface InpaintStudioProps {
   snapshot: AppSnapshot;
-  onSnapshot?: (snapshot: AppSnapshot) => void;
+  onSnapshot?: (snapshot: AppSnapshot | ActionSnapshot) => void;
   /** Create's current setup: the starting checkpoint, LoRAs and prompt. */
   createDraft: GenerationDraft;
   /** A picture to start from (dropped on Edit, or sent from Create or the Library). */

@@ -22,7 +22,13 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { isImageJob, type AppSnapshot, type GenerationJob, type GenerationRecord } from '../shared/types';
+import {
+  isImageJob,
+  type ActionSnapshot,
+  type AppSnapshot,
+  type GenerationJob,
+  type GenerationRecord,
+} from '../shared/types';
 import type { SourceImageAsset } from '../shared/source-types';
 import {
   qwenProfileSteps,
@@ -57,7 +63,7 @@ export interface QwenEditorProps {
   run: RunAction;
   busy: Record<string, boolean>;
   onClose: () => void;
-  onSnapshot?: (snapshot: AppSnapshot) => void;
+  onSnapshot?: (snapshot: AppSnapshot | ActionSnapshot) => void;
   initialRecord?: GenerationRecord;
   initialMode?: 'preview' | 'reuse';
   /** An image dropped on the Edit button in the side rail, used as the starting image once loaded. */

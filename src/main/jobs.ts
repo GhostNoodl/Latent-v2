@@ -8,6 +8,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import WebSocket from 'ws';
 import { historyOutcome, type HistoryEntry } from './comfy-history';
 import { PNG } from 'pngjs';
+import sharp from 'sharp';
 import { preserveCropPixels, encodePreservedCrop } from './crop-output';
 import type {
   AppPaths,
@@ -224,7 +225,8 @@ export class JobService {
     this.items = store.jobs();
     this.sources = new SourceImageService(paths, store);
     this.regionalMasks = new RegionalMaskService(paths);
-    this.order = store.getState<string[]>('queue-order', []);
+    // Only waiting jobs need a place in line; finished ones sort by time. Older studios kept every id.
+    this.order = this.waitingOrder(store.getState<string[]>('queue-order', []));
   }
   private imageModelAssets?: Pick<ImageModelAssetsService, 'verify'>;
   /** Newer image models (Anima, Z-Image…) are verified by their own download service. */
@@ -270,8 +272,21 @@ export class JobService {
     if (this.maintenance || reason)
       throw new Error(reason || 'Wait for runtime maintenance to finish before queueing generation.');
   }
+  /** Copies for the window and other code that may keep or change them. */
   jobs() {
     return this.sorted(this.items.map(job => structuredClone(job)));
+  }
+  /**
+   * The live jobs in queue order, without copying. Copying every past job takes tens of
+   * milliseconds once a studio has made a few thousand pictures, so read-only checks use this.
+   * Never change what it returns.
+   */
+  list(): readonly StudioJob[] {
+    return this.sorted(this.items);
+  }
+  /** True while anything is queued or running. */
+  hasActive(): boolean {
+    return this.items.some(job => job.status === 'queued' || job.status === 'running');
   }
   private sorted(jobs: StudioJob[]) {
     const positions = new Map(this.order.map((id, n) => [id, n]));
@@ -340,10 +355,17 @@ export class JobService {
     // Without a prompt id nothing was submitted; cancelRequested already blocks submission.
     if (promptId) await this.request(`/api/jobs/${encodeURIComponent(promptId)}/cancel`, {});
   }
+  /** The ids in `order` that still wait in the queue. */
+  private waitingOrder(order: readonly string[]): string[] {
+    const waiting = new Set(this.items.filter(job => job.status === 'queued').map(job => job.id));
+    return order.filter(id => waiting.has(id));
+  }
   private accept(job: StudioJob, context: ExecutionContext | VideoQueueContext) {
     // A face fix jumps the line so it runs straight after the picture it fixes.
     const order =
-      !isVideoJob(job) && job.draft.autoFaceParentRecordId ? [job.id, ...this.order] : [...this.order, job.id];
+      !isVideoJob(job) && job.draft.autoFaceParentRecordId
+        ? [job.id, ...this.waitingOrder(this.order)]
+        : [...this.waitingOrder(this.order), job.id];
     this.store.acceptJob(job, context, order);
     this.items.push(job);
     this.order = order;
@@ -1674,7 +1696,7 @@ export class JobService {
           },
           enqueue: draft => this.enqueue(draft),
         });
-      const next = this.jobs().find(job => job.status === 'queued');
+      const next = this.list().find(job => job.status === 'queued');
       if (!next) return;
       const job = this.items.find(item => item.id === next.id)!;
       let context: ExecutionContext | VideoQueueContext;
@@ -1702,7 +1724,7 @@ export class JobService {
       // A user may cancel or reorder while the capability request is in flight.
       if (
         job.status !== 'queued' ||
-        this.jobs().find(item => item.status === 'queued')?.id !== job.id ||
+        this.list().find(item => item.status === 'queued')?.id !== job.id ||
         this.disposed ||
         this.maintenance ||
         this.runtimeBlockedReason?.()
@@ -2738,8 +2760,11 @@ export class JobService {
       bytes.readUInt32BE(20) !== output.height
     )
       throw new Error('The output image is incomplete or has unexpected dimensions.');
-    const decoded = PNG.sync.read(bytes, { checkCRC: true });
-    if (context.faceDetailer) await this.verifyFacePixels(context, output as FaceRefinementOutput, decoded);
+    // The pixel-level decoder holds up the whole app for ~80 ms per megapixel, so it only runs when
+    // face fix or crop inpaint need the pixels. Otherwise a full check runs off the main thread.
+    const decoded = context.faceDetailer || context.cropInpaint ? PNG.sync.read(bytes, { checkCRC: true }) : undefined;
+    if (!decoded) await assertCompletePng(bytes);
+    if (context.faceDetailer) await this.verifyFacePixels(context, output as FaceRefinementOutput, decoded!);
     const id = createHash('sha256').update(`${job.id}:${normalized}`).digest('hex').slice(0, 32);
     if (job.outputIds.includes(id)) return;
     const previous = this.store
@@ -2750,7 +2775,7 @@ export class JobService {
       (identity.batchIndex !== undefined && previous.some(record => record.outputBatchIndex === identity.batchIndex))
     )
       throw new Error('The engine returned duplicate images for a single output batch position.');
-    if (context.cropInpaint) await this.preserveCropOutput(context, decoded, bytes, full);
+    if (context.cropInpaint) await this.preserveCropOutput(context, decoded!, bytes, full);
     const faceOutput = context.faceDetailer ? (output as FaceRefinementOutput) : undefined;
     const record: GenerationRecord = {
       faceDetailer: context.faceDetailer,
@@ -2785,8 +2810,8 @@ export class JobService {
       draft: structuredClone(job.draft),
       actualSeed: job.actualSeed,
       resolvedPrompt: context.resolvedPrompt,
-      width: decoded.width,
-      height: decoded.height,
+      width: decoded?.width ?? output.width,
+      height: decoded?.height ?? output.height,
       checkpoint: context.checkpoint,
       imageModel: context.imageModel,
       loras: context.loras,
@@ -2807,5 +2832,13 @@ export class JobService {
     this.socket?.terminate();
     this.shutdown.abort();
     if (this.polling) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+  }
+}
+/** Decodes the whole PNG on a worker thread, so a cut-off or damaged file is still caught. */
+async function assertCompletePng(bytes: Buffer): Promise<void> {
+  try {
+    await sharp(bytes, { failOn: 'error' }).raw().toBuffer();
+  } catch {
+    throw new Error('The output image is incomplete or damaged.');
   }
 }

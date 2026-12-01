@@ -39,7 +39,8 @@ it('stages packs in the real editor, requires explicit save, and warns on discar
     expect(document.body.textContent).toContain('You have changes that aren’t saved');
     await act(async () => button('Keep editing').click());
     await act(async () => button('Save').click());
-    expect(save).toHaveBeenCalledTimes(1);
+    // Saving checks the lists with real crypto first, which can finish after act() on a busy machine.
+    await act(() => vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1)));
     expect(save.mock.calls[0][0].starter_species).toEqual(existing.starter_species);
     expect(save.mock.calls[0][0].starter_species_2).toContain('rabbit');
   } finally {

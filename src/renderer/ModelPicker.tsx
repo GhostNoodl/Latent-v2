@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { Boxes, Image, Layers, Folder, Sparkles } from 'lucide-react';
 import { IMAGE_MODEL_IDS, type ImageModelId } from '../shared/image-models';
 import { ImageModelCards } from './ImageModelCards';
-import type { AppSnapshot, ModelAsset } from '../shared/types';
+import type { ActionSnapshot, AppSnapshot, ModelAsset } from '../shared/types';
 import { LocalModelMetadata } from './LocalModelMetadata';
 import { Modal, type RunAction } from './ui';
 import { ModelMenu } from './ModelMenu';
@@ -87,7 +87,7 @@ export function ModelPicker({
   onDownloadImageModel,
 }: {
   snapshot: AppSnapshot;
-  onUpdated?(snapshot: AppSnapshot): void;
+  onUpdated?(snapshot: AppSnapshot | ActionSnapshot): void;
   /** Newer image model in use (checkpoint picker only). */
   imageModel?: ImageModelId;
   onChooseImageModel?(id: ImageModelId, options?: { recommended?: boolean }): void;

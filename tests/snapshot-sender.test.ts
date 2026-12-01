@@ -64,12 +64,47 @@ describe('snapshot pushes', () => {
     expect(applySnapshotChanges(window as AppSnapshot, patch).jobs).toEqual(state.jobs);
   });
 
-  it('sends the whole job list when a job arrives', () => {
-    const { state, sender } = fixture();
-    state.jobs.push(job('c'));
+  it('sends only the new job and the order when a job arrives or leaves', () => {
+    const { state, sender, window } = fixture();
+    state.jobs.push(job('c'), job('d'));
     state.dirty.add('c');
-    expect(sender.patch()?.jobs?.map(item => item.id)).toEqual(['a', 'b', 'c']);
+    const patch = sender.patch()!;
+    expect(patch.jobs).toBeUndefined();
+    expect(patch.jobOrder).toEqual(['a', 'b', 'c', 'd']);
+    expect(patch.jobUpdates?.map(item => item.id)).toEqual(['c', 'd']);
+    const after = applySnapshotChanges(window as AppSnapshot, patch);
+    expect(after.jobs).toEqual(state.jobs);
     expect(sender.patch()).toBeUndefined();
+    state.jobs.splice(0, 1);
+    const removed = sender.patch()!;
+    expect(removed.jobUpdates).toBeUndefined();
+    expect(applySnapshotChanges(after, removed).jobs).toEqual(state.jobs);
+  });
+
+  it('sends a new picture and the id order instead of the whole library', () => {
+    const { state, sender, window } = fixture();
+    const record = (id: string) => ({ id, filename: `${id}.png` }) as unknown as GenerationRecord;
+    state.history = [record('r2'), record('r1'), record('r0')];
+    state.historyRevision++;
+    const first = sender.patch()!;
+    expect(first.history).toHaveLength(3); // The window had nothing yet.
+    const base = applySnapshotChanges(window as AppSnapshot, first);
+    state.history = [record('r3'), ...state.history];
+    state.historyRevision++;
+    const patch = sender.patch()!;
+    expect(patch.history).toBeUndefined();
+    expect(patch.historyUpdates?.map(item => item.id)).toEqual(['r3']);
+    expect(patch.historyOrder).toEqual(['r3', 'r2', 'r1', 'r0']);
+    const next = applySnapshotChanges(base, patch);
+    expect(next.history).toEqual(state.history);
+    // Unchanged records keep their identity, so the window does not redraw them.
+    expect(next.history[1]).toBe(base.history[0]);
+    // A changed record (a new object) and a hidden one.
+    state.history = [state.history[0], record('r2'), state.history[3]];
+    state.historyRevision++;
+    const edit = sender.patch()!;
+    expect(edit.historyUpdates?.map(item => item.id)).toEqual(['r2']);
+    expect(applySnapshotChanges(next, edit).history.map(item => item.id)).toEqual(['r3', 'r2', 'r0']);
   });
 
   it('catches a job that changed without being marked, on the periodic recheck', () => {

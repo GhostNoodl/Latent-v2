@@ -1,4 +1,9 @@
-"""One-shot private CPU face detection. No networking, downloads, or image writes."""
+"""Private CPU face detection. No networking, downloads, or image writes.
+
+Reads one JSON request per line on stdin and answers each with one JSON line on stdout, so the
+app can keep it running between pictures instead of paying the Python, OpenCV and torch start-up
+every time. A failed request answers {"error": ...} and the worker keeps going.
+"""
 import os
 import sys
 import json
@@ -14,6 +19,8 @@ VENDOR = Path(sys.argv[2]).resolve()
 MODEL = Path(sys.argv[3]).resolve()
 MODEL_SHA = sys.argv[4]
 OWNER = int(sys.argv[5])
+THREADS = max(1, min(16, int(sys.argv[6]))) if len(sys.argv) > 6 else 2
+DETECTORS = {}
 
 
 def checked_path(filename):
@@ -53,7 +60,7 @@ def watch_owner():
             time.sleep(0.5)
 
 
-def main():
+def setup():
     threading.Thread(target=watch_owner, daemon=True).start()
     checked_path(VENDOR)
     checked_path(MODEL)
@@ -63,15 +70,15 @@ def main():
     # Isolated mode ignores inherited PYTHONPATH. Only the verified vendor is added.
     sys.path.insert(0, str(VENDOR))
     import cv2 as cv
-    import numpy as np
     if cv.__version__ != "4.13.0" or not Path(cv.__file__).resolve().is_relative_to(VENDOR):
         raise RuntimeError("The private detector imported an unexpected OpenCV build.")
-    cv.setNumThreads(2)
+    cv.setNumThreads(THREADS)
     cv.ocl.setUseOpenCL(False)
-    request_bytes = sys.stdin.buffer.readline(16385)
-    if len(request_bytes) > 16384:
-        raise RuntimeError("The detector request exceeds its limit.")
-    request = json.loads(request_bytes)
+
+
+def detect(request):
+    import cv2 as cv
+    import numpy as np
     source = checked_path(request["filename"])
     if not source.is_relative_to(ROOT / "inputs") or source.stat().st_size > 64 * 1024 * 1024:
         raise RuntimeError("The source must be a bounded private input image.")
@@ -98,40 +105,9 @@ def main():
             frames.append(frame)
     started = time.monotonic()
     candidates = []
-    if profile == "anime":
-        detector = cv.CascadeClassifier(str(MODEL))
-        if detector.empty():
-            raise RuntimeError("The anime cascade could not be loaded.")
-    elif profile == "illustrated":
-        # Only the publisher-pinned face checkpoint above is accepted. Never load user pickles.
-        # Inference imports the model architecture only, not training, plotting or package setup.
-        config = ROOT / "cache" / "face-detailer" / "yolo"
-        for directory in (ROOT / "cache" / "face-detailer", config, config / "Ultralytics"):
-            if directory.exists():
-                checked_path(directory)
-            else:
-                checked_path(directory.parent)
-                directory.mkdir()
-        settings_file = config / "Ultralytics" / "settings.json"
-        if settings_file.exists():
-            checked_path(settings_file)
-        os.environ.update(YOLO_CONFIG_DIR=str(config), YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false", YOLO_VERBOSE="false", CUDA_VISIBLE_DEVICES="-1")
-        def offline(event, args):
-            if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
-                raise RuntimeError("The face detector cannot connect to a network or install packages.")
-        sys.addaudithook(offline)
-        with contextlib.redirect_stdout(sys.stderr):
-            import torch
-            import ultralytics
-            from ultralytics.nn.tasks import SegmentationModel
-            if ultralytics.__version__ != "8.4.104" or not Path(ultralytics.__file__).resolve().is_relative_to(VENDOR):
-                raise RuntimeError("The private detector imported an unexpected YOLO build.")
-            torch.set_num_threads(2)
-            detector = torch.load(MODEL, map_location="cpu", weights_only=False)["model"].float().eval()
-            if not isinstance(detector, SegmentationModel) or detector.names != {0: "face", 1: "penis", 2: "pussy", 3: "anus", 4: "sheath", 5: "pawpads"}:
-                raise RuntimeError("The furry detector returned an unexpected class map.")
-    else:
-        detector = cv.FaceDetectorYN.create(str(MODEL), "", (320, 320), float(confidence), 0.3, 5000, cv.dnn.DNN_BACKEND_OPENCV, cv.dnn.DNN_TARGET_CPU)
+    detector = load_detector(profile, confidence)
+    if profile == "illustrated":
+        import torch
     for frame_index, frame in enumerate(frames):
         if profile == "illustrated" and frame_index == 1 and candidates:
             break
@@ -179,13 +155,71 @@ def main():
                 x, y, w, h = values[:4]
                 candidates.append({"frame": frame_index, "box": {"x": x, "y": y, "width": w, "height": h}, "score": values[14], "landmarks": [{"x": values[i], "y": values[i + 1]} for i in range(4, 14, 2)]})
     candidates.sort(key=lambda face: (-face.get("score", 0), -(face["box"]["width"] * face["box"]["height"] / (frames[face["frame"]]["width"] * frames[face["frame"]]["height"])), face["box"]["y"], face["box"]["x"]))
-    result = {"opencv": cv.__version__, "width": width, "height": height, "frames": frames, "candidates": candidates[:128], "candidateCount": len(candidates), "durationMs": (time.monotonic() - started) * 1000}
-    print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
+    return {"opencv": cv.__version__, "width": width, "height": height, "frames": frames, "candidates": candidates[:128], "candidateCount": len(candidates), "durationMs": (time.monotonic() - started) * 1000}
+
+
+def load_detector(profile, confidence):
+    """Loads each detector once per worker; the model file was verified when the worker started."""
+    import cv2 as cv
+    key = (profile, float(confidence)) if profile == "photographic" else profile
+    if key in DETECTORS:
+        return DETECTORS[key]
+    if profile == "anime":
+        detector = cv.CascadeClassifier(str(MODEL))
+        if detector.empty():
+            raise RuntimeError("The anime cascade could not be loaded.")
+    elif profile == "illustrated":
+        # Only the publisher-pinned face checkpoint above is accepted. Never load user pickles.
+        # Inference imports the model architecture only, not training, plotting or package setup.
+        config = ROOT / "cache" / "face-detailer" / "yolo"
+        for directory in (ROOT / "cache" / "face-detailer", config, config / "Ultralytics"):
+            if directory.exists():
+                checked_path(directory)
+            else:
+                checked_path(directory.parent)
+                directory.mkdir()
+        settings_file = config / "Ultralytics" / "settings.json"
+        if settings_file.exists():
+            checked_path(settings_file)
+        os.environ.update(YOLO_CONFIG_DIR=str(config), YOLO_OFFLINE="true", YOLO_AUTOINSTALL="false", YOLO_VERBOSE="false", CUDA_VISIBLE_DEVICES="-1")
+        def offline(event, args):
+            if event in ("socket.connect", "socket.getaddrinfo", "subprocess.Popen"):
+                raise RuntimeError("The face detector cannot connect to a network or install packages.")
+        sys.addaudithook(offline)
+        with contextlib.redirect_stdout(sys.stderr):
+            import torch
+            import ultralytics
+            from ultralytics.nn.tasks import SegmentationModel
+            if ultralytics.__version__ != "8.4.104" or not Path(ultralytics.__file__).resolve().is_relative_to(VENDOR):
+                raise RuntimeError("The private detector imported an unexpected YOLO build.")
+            torch.set_num_threads(THREADS)
+            detector = torch.load(MODEL, map_location="cpu", weights_only=False)["model"].float().eval()
+            if not isinstance(detector, SegmentationModel) or detector.names != {0: "face", 1: "penis", 2: "pussy", 3: "anus", 4: "sheath", 5: "pawpads"}:
+                raise RuntimeError("The furry detector returned an unexpected class map.")
+    else:
+        detector = cv.FaceDetectorYN.create(str(MODEL), "", (320, 320), float(confidence), 0.3, 5000, cv.dnn.DNN_BACKEND_OPENCV, cv.dnn.DNN_TARGET_CPU)
+    DETECTORS[key] = detector
+    return detector
+
+
+def serve():
+    setup()
+    while True:
+        request_bytes = sys.stdin.buffer.readline(16385)
+        if not request_bytes:
+            return
+        try:
+            if len(request_bytes) > 16384:
+                raise RuntimeError("The detector request exceeds its limit.")
+            result = detect(json.loads(request_bytes))
+        except Exception as error:
+            result = {"error": str(error) or type(error).__name__}
+        print(json.dumps(result, allow_nan=False, separators=(",", ":")), flush=True)
 
 
 if __name__ == "__main__":
     try:
-        main()
+        serve()
     except Exception as error:
         print(str(error), file=sys.stderr, flush=True)
         sys.exit(1)

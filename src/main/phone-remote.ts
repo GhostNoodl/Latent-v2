@@ -40,7 +40,7 @@ export interface PhoneRemotePorts {
   draft(): GenerationDraft;
   models(): ModelAsset[];
   history(): readonly GenerationRecord[];
-  jobs(): StudioJob[];
+  jobs(): readonly StudioJob[];
   queue(draft: GenerationDraft): Promise<GenerationJob>;
   cancel(id: string): Promise<void>;
   blockedReason(): string | undefined;

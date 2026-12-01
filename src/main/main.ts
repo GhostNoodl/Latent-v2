@@ -99,7 +99,7 @@ import { TelegramBotService } from './telegram-bot';
 import { PhoneRemoteService } from './phone-remote';
 import { SIZE_PRESETS } from '../shared/defaults';
 import { enhanceMaxSide, usesExtraVram } from '../shared/vram';
-import type { AppSnapshot, GenerationDraft, HardwareInfo, LatentAPI } from '../shared/types';
+import type { ActionSnapshot, AppSnapshot, GenerationDraft, HardwareInfo, LatentAPI } from '../shared/types';
 import { SnapshotSender, type LightSnapshot } from './snapshot-sender';
 
 protocol.registerSchemesAsPrivileged([
@@ -226,6 +226,11 @@ function videoStatus(): AppSnapshot['video'] {
 function snapshot(): AppSnapshot {
   return snapshots.snapshot();
 }
+/** An action's answer. Library and job changes follow as a pushed update, so they are not re-sent. */
+function actionSnapshot(): ActionSnapshot {
+  broadcast();
+  return { ...lightSnapshot(), presets: store.presets() };
+}
 function lightSnapshot(): LightSnapshot {
   return {
     setupActivity: setupActivitySnapshot(),
@@ -249,7 +254,7 @@ function lightSnapshot(): LightSnapshot {
     backend: backend.status(),
     assistant: assistant.status(),
     segmentation: segmentation.status(),
-    sourceImages: sources.list(),
+    sourceImages: sources.view(),
     models: models.assets,
     previewSelectedRecordId: store.previewSelectionId(),
     telegram: telegram?.status(),
@@ -346,7 +351,7 @@ function appUpdateBusyReason(): string | undefined {
   if (modelChangeBlockedReason() || jobs.isProcessing()) return 'Waiting for the image engine and queue.';
   if (
     jobs
-      .jobs()
+      .list()
       .some(job =>
         isVideoJob(job)
           ? job.finalization === 'pending'
@@ -383,8 +388,7 @@ function modelChangeBlockedReason(): string | undefined {
   if (runtimeProblem) return runtimeProblem;
   if (!backend || !['ready', 'stopped', 'not-installed'].includes(backend.status().state))
     return 'Wait for the image engine to finish its current operation.';
-  if (jobs?.jobs().some(job => ['queued', 'running'].includes(job.status)))
-    return 'Finish or cancel queued and running jobs before changing models.';
+  if (jobs?.hasActive()) return 'Finish or cancel queued and running jobs before changing models.';
   if (models?.downloads.some(item => ['downloading', 'verifying'].includes(item.state)))
     return 'Wait for model downloads to finish before changing files.';
   return undefined;
@@ -421,8 +425,7 @@ async function changeModelFiles<T>(operation: () => Promise<T>): Promise<T> {
 function locationChangeBlockedReason(): string | undefined {
   if (!backend || !['stopped', 'not-installed'].includes(backend.status().state))
     return 'Stop the image engine before changing model folders.';
-  if (jobs?.jobs().some(job => ['queued', 'running'].includes(job.status)))
-    return 'Finish or cancel queued and running jobs before changing model folders.';
+  if (jobs?.hasActive()) return 'Finish or cancel queued and running jobs before changing model folders.';
   return undefined;
 }
 function assertModelLocationsReady(allowModelChange = false) {
@@ -451,6 +454,7 @@ const snapshots = new SnapshotSender({
   presetsRevision: () => store.presetsRevision,
   jobs: {
     jobs: () => jobs.jobs(),
+    list: () => jobs.list(),
     jobOrder: () => jobs.jobOrder(),
     jobSnapshot: id => jobs.jobSnapshot(id),
     takeChangedJobIds: () => jobs.takeChangedJobIds(),
@@ -458,9 +462,8 @@ const snapshots = new SnapshotSender({
 });
 /** What the engine is rendering now, so the local assistant can step off the graphics card. */
 function renderActive(): 'image' | 'video' | undefined {
-  const active = jobs?.jobs().filter(job => ['queued', 'running'].includes(job.status)) ?? [];
-  if (!active.length) return undefined;
-  return active.some(isVideoJob) ? 'video' : 'image';
+  if (!jobs?.hasActive()) return undefined;
+  return jobs.list().some(job => ['queued', 'running'].includes(job.status) && isVideoJob(job)) ? 'video' : 'image';
 }
 function broadcast() {
   scheduleRuntimeIdleCheck();
@@ -655,7 +658,7 @@ function handlerContext() {
     get segmentation() {
       return segmentation;
     },
-    snapshot,
+    snapshot: actionSnapshot,
     get sources() {
       return sources;
     },
@@ -753,6 +756,7 @@ async function initialize() {
   );
   videoExtras = new VideoExtrasService(paths, broadcast);
   faceDetailer = new FaceDetailerService(paths, store, broadcast, sources);
+  void faceDetailer.removeOldVendors();
   segmentation = new SegmentationService(paths, store, broadcast, sources);
   civitai = new CivitaiCatalog(paths, store, models, broadcast, safeStorage);
 
@@ -788,11 +792,7 @@ async function initialize() {
     () => store.settings(),
     () => modelLocations.backendRoots(),
   );
-  ipAdapter = new IPAdapterService(
-    paths,
-    broadcast,
-    () => backend.status().state === 'stopped' && !jobs?.jobs().some(job => ['queued', 'running'].includes(job.status)),
-  );
+  ipAdapter = new IPAdapterService(paths, broadcast, () => backend.status().state === 'stopped' && !jobs?.hasActive());
   backendActivity = new BackendActivityService(
     {
       waitForStartup: () => backend.waitForStartup(),
@@ -803,7 +803,7 @@ async function initialize() {
       }),
       getOwnedPrompts: () =>
         jobs
-          ?.jobs()
+          ?.list()
           .filter(job => job.promptId)
           .map(job => ({ jobId: job.id, promptId: job.promptId! })) ?? [],
     },
@@ -896,7 +896,7 @@ async function initialize() {
         assertModelLocationsReady();
         return jobs.enqueue(value);
       }),
-    jobs: () => jobs.jobs(),
+    jobs: () => jobs.list(),
     cancel: jobId => jobs.cancel(jobId),
     backend: () => backend.status(),
     blockedReason: () =>
@@ -910,7 +910,7 @@ async function initialize() {
     draft: () => draft,
     models: () => models.assets,
     history: () => missingOutputs.visible(store.records()),
-    jobs: () => jobs.jobs(),
+    jobs: () => jobs.list(),
     queue: value =>
       models.library.withShared('queueing an image from the phone page', async () => {
         assertModelLocationsReady();
@@ -1066,7 +1066,7 @@ async function initialize() {
         [kind]: values === null ? [] : [...new Set([...prior[kind], ...values])].slice(-10000),
       });
       broadcast();
-      return snapshot();
+      return actionSnapshot();
     },
     getSnapshot: async () => snapshots.remember(snapshot()),
     changeStorageLocation: async requestedKind => {
@@ -1116,7 +1116,7 @@ async function initialize() {
       nativeTheme.themeSource = settings.theme;
       void civitai.autoMetadata();
       broadcast();
-      return snapshot();
+      return actionSnapshot();
     },
     saveTelegramSettings: async value => telegram.saveSettings(value),
     setTelegramToken: async value => telegram.setToken(value),
@@ -1203,7 +1203,7 @@ async function initialize() {
     refreshModels: async () => {
       await models.refresh();
       void civitai.autoMetadata();
-      return snapshot();
+      return actionSnapshot();
     },
     importModels: async input => {
       const kind = z.enum(['checkpoint', 'lora']).parse(input);
@@ -1216,11 +1216,11 @@ async function initialize() {
         await changeModelFiles(() => models.importFiles(choice.filePaths, kind));
         void civitai.autoMetadata();
       }
-      return snapshot();
+      return actionSnapshot();
     },
     updateModel: async (modelId, changes) => {
       await models.update(id.parse(modelId), changes);
-      return snapshot();
+      return actionSnapshot();
     },
     downloadModel: async request => {
       try {
@@ -1253,7 +1253,7 @@ async function initialize() {
     retryJob: async jobId =>
       models.library.withShared('retrying generation', async () => {
         const selected = id.parse(jobId);
-        const job = jobs.jobs().find(value => value.id === selected);
+        const job = jobs.list().find(value => value.id === selected);
         if (job && isVideoJob(job) && !videoStatus().canGenerate) throw new Error(videoStatus().message);
         assertModelLocationsReady();
         return jobs.retry(selected);
@@ -1266,12 +1266,12 @@ async function initialize() {
         .parse(preset);
       store.savePreset({ ...value, id: value.id || randomUUID() });
       broadcast();
-      return snapshot();
+      return actionSnapshot();
     },
     deletePreset: async presetId => {
       store.deletePreset(id.parse(presetId));
       broadcast();
-      return snapshot();
+      return actionSnapshot();
     },
     copyOutput: async recordId => {
       const filename = await privateShellPath(paths.outputs, await outputPath(id.parse(recordId)));

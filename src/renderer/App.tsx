@@ -90,6 +90,7 @@ import {
 import {
   isImageJob,
   isVideoJob,
+  type ActionSnapshot,
   type AppSnapshot,
   type GenerationDraft,
   type GenerationRecord,
@@ -354,31 +355,34 @@ export default function App() {
       }
     }
   }, []);
-  const receive = useCallback(
-    (next: AppSnapshot) => {
-      noteHistory(next.history);
-      setSnapshot(next);
-      if (initialized.current) return;
-      initialized.current = true;
-      if (next.backend.state === 'not-installed') setSetupOpen(true);
-      draftRef.current = copyDraft(next.draft);
-      if (draftRef.current.triggerResolutionVersion === 'visible@3' && !draftRef.current.autoTriggers)
-        draftRef.current = reconcileVisibleTriggers(draftRef.current, { ...draftRef.current, autoTriggers: true });
-      setDraft(draftRef.current);
-      setSelectedId(next.previewSelectedRecordId ?? undefined);
-      if (next.previewSelectedRecordId) setViewLivePreview(false);
-    },
-    [noteHistory],
-  );
+  const receive = useCallback((received: AppSnapshot | ActionSnapshot) => {
+    // An action's answer leaves out the library and jobs; those arrive as pushed changes.
+    if (!('history' in received)) {
+      if (initialized.current) setSnapshot(current => (current ? { ...current, ...received } : current));
+      return;
+    }
+    const next = received;
+    setSnapshot(next);
+    if (initialized.current) return;
+    initialized.current = true;
+    if (next.backend.state === 'not-installed') setSetupOpen(true);
+    draftRef.current = copyDraft(next.draft);
+    if (draftRef.current.triggerResolutionVersion === 'visible@3' && !draftRef.current.autoTriggers)
+      draftRef.current = reconcileVisibleTriggers(draftRef.current, { ...draftRef.current, autoTriggers: true });
+    setDraft(draftRef.current);
+    setSelectedId(next.previewSelectedRecordId ?? undefined);
+    if (next.previewSelectedRecordId) setViewLivePreview(false);
+  }, []);
   /** Pushed updates carry only changed fields; untouched fields keep their identity. */
-  const receiveChanges = useCallback(
-    (changes: SnapshotChanges) => {
-      if (!initialized.current) return; // The initial full snapshot is still on its way.
-      if (changes.history) noteHistory(changes.history);
-      setSnapshot(current => (current ? applySnapshotChanges(current, changes) : current));
-    },
-    [noteHistory],
-  );
+  const receiveChanges = useCallback((changes: SnapshotChanges) => {
+    if (!initialized.current) return; // The initial full snapshot is still on its way.
+    setSnapshot(current => (current ? applySnapshotChanges(current, changes) : current));
+  }, []);
+  // The library arrives whole at first, then as new pictures plus the id order; watch the result.
+  const libraryHistory = snapshot?.history;
+  useEffect(() => {
+    if (libraryHistory) noteHistory(libraryHistory);
+  }, [libraryHistory, noteHistory]);
   const connect = useCallback(async () => {
     setBootError('');
     if (!window.latent) {

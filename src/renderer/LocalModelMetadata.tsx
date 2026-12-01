@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import type { AppSnapshot, ModelAsset } from '../shared/types';
+import type { ActionSnapshot, AppSnapshot, ModelAsset } from '../shared/types';
 import { cleanModelFilename } from '../shared/model-names';
 import { Modal, Notice, bytes } from './ui';
 export function LocalModelMetadata({
@@ -9,7 +9,7 @@ export function LocalModelMetadata({
 }: {
   model: ModelAsset;
   onClose(): void;
-  onUpdated?(snapshot: AppSnapshot): void;
+  onUpdated?(snapshot: AppSnapshot | ActionSnapshot): void;
 }) {
   const [current, setCurrent] = useState(model),
     [busy, setBusy] = useState(false),
@@ -18,7 +18,7 @@ export function LocalModelMetadata({
   const external = current.id.startsWith('external:');
   const filename = current.filename.split('/').at(-1)!;
   const cleaned = cleanModelFilename(filename);
-  async function perform(action: () => Promise<AppSnapshot>, close = false) {
+  async function perform(action: () => Promise<AppSnapshot | ActionSnapshot>, close = false) {
     if (busy) return;
     setBusy(true);
     setError('');
