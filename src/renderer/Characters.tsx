@@ -298,37 +298,28 @@ export function Characters({
             </button>
           </div>
           <div className="characters-sliders">
-            <label className="characters-slider">
-              <span>
-                Blend edge <span className="muted">{feather === 0 ? 'Hard' : feather < 40 ? 'Slight' : 'Soft'}</span>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={128}
-                step={8}
-                value={feather}
-                onChange={event =>
-                  update({
-                    ...settings,
-                    regions: settings.regions.map(region => ({ ...region, feather: Number(event.target.value) })),
-                  })
-                }
-              />
-            </label>
-            <label className="characters-slider">
-              <span>
-                Keep them apart <span className="muted">{apart}</span>
-              </span>
-              <input
-                type="range"
-                min={0}
-                max={1}
-                step={0.05}
-                value={separation}
-                onChange={event => update({ ...settings, separation: Number(event.target.value) })}
-              />
-            </label>
+            <SliderNumber
+              label="Blend edge"
+              word={feather === 0 ? 'Hard' : feather < 40 ? 'Slight' : 'Soft'}
+              unit="px"
+              min={0}
+              max={128}
+              step={8}
+              value={feather}
+              onChange={next =>
+                update({ ...settings, regions: settings.regions.map(region => ({ ...region, feather: next })) })
+              }
+            />
+            <SliderNumber
+              label="Keep them apart"
+              word={apart}
+              unit="%"
+              min={0}
+              max={100}
+              step={5}
+              value={Math.round(separation * 100)}
+              onChange={next => update({ ...settings, separation: next / 100 })}
+            />
           </div>
           <div className="characters-sliders">
             <label className="toggle characters-touch">
@@ -342,19 +333,15 @@ export function Characters({
               <span>Touch up each character</span>
             </label>
             {settings.touchUp && (
-              <label className="characters-slider">
-                <span>
-                  Strength <span className="muted">{Math.round(settings.touchUp.strength * 100)}%</span>
-                </span>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={0.6}
-                  step={0.05}
-                  value={settings.touchUp.strength}
-                  onChange={event => update({ ...settings, touchUp: { strength: Number(event.target.value) } })}
-                />
-              </label>
+              <SliderNumber
+                label="Strength"
+                unit="%"
+                min={15}
+                max={60}
+                step={5}
+                value={Math.round(settings.touchUp.strength * 100)}
+                onChange={next => update({ ...settings, touchUp: { strength: next / 100 } })}
+              />
             )}
           </div>
           <p className="muted small">
@@ -365,6 +352,77 @@ export function Characters({
         </>
       )}
     </section>
+  );
+}
+
+/** A slider with a small box beside it showing its number, which you can also type into. */
+function SliderNumber({
+  label,
+  word,
+  unit,
+  min,
+  max,
+  step,
+  value,
+  onChange,
+}: {
+  label: string;
+  word?: string;
+  unit: string;
+  min: number;
+  max: number;
+  step: number;
+  value: number;
+  onChange(value: number): void;
+}) {
+  const [text, setText] = useState(String(value));
+  const [shown, setShown] = useState(value);
+  if (shown !== value) {
+    // The slider or a preset moved the value: show it in the box too.
+    setShown(value);
+    setText(String(value));
+  }
+  const clamp = (next: number) => Math.min(max, Math.max(min, Math.round(next)));
+  return (
+    <div className="characters-slider">
+      <span>
+        <span>
+          {label} {word && <span className="muted">{word}</span>}
+        </span>
+        <span className="characters-number">
+          <input
+            type="number"
+            aria-label={`${label} number`}
+            min={min}
+            max={max}
+            step={1}
+            value={text}
+            onChange={event => {
+              setText(event.target.value);
+              const next = Number(event.target.value);
+              if (event.target.value.trim() && Number.isFinite(next) && next >= min && next <= max)
+                onChange(clamp(next));
+            }}
+            onBlur={() => {
+              const next = Number(text);
+              const fixed = text.trim() && Number.isFinite(next) ? clamp(next) : value;
+              setText(String(fixed));
+              if (fixed !== value) onChange(fixed);
+            }}
+          />
+          <span className="muted">{unit}</span>
+        </span>
+      </span>
+      <input
+        type="range"
+        aria-label={label}
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        onChange={event => onChange(Number(event.target.value))}
+      />
+    </div>
   );
 }
 
