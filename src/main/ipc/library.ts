@@ -2,7 +2,38 @@ import { dialog, shell } from 'electron';
 import { z } from 'zod';
 import { exportWildcardFolder, readWildcardPaths } from '../wildcard-files';
 import { modelTransferNeedsAttention } from '../model-transfer-notifications';
+import { RecycleFailed } from '../model-locations';
 import type { HandlerContext, StudioMethods } from '../main';
+
+const deleteRequest = z.object({ modelId: z.string().min(1).max(500), expectedSha256: z.string() }).strict();
+type DeleteRequest = z.infer<typeof deleteRequest>;
+
+/**
+ * Deletes models in one go. The engine keeps running; only files it has open are retried once
+ * with it paused, so deleting a few LoRAs no longer costs an engine restart.
+ */
+async function deleteModels(ctx: HandlerContext, requests: DeleteRequest[]) {
+  const deleted: string[] = [];
+  const errors: { modelId: string; message: string }[] = [];
+  const locked: DeleteRequest[] = [];
+  const recycle = (filename: string) => shell.trashItem(filename);
+  const attempt = async (list: DeleteRequest[], retryLocked: boolean) => {
+    for (const request of list) {
+      try {
+        await ctx.modelLocations.deleteModel(request, recycle);
+        deleted.push(request.modelId);
+      } catch (error) {
+        if (retryLocked && error instanceof RecycleFailed) locked.push(request);
+        else errors.push({ modelId: request.modelId, message: ctx.errorMessage(error) });
+      }
+    }
+  };
+  await ctx.changeModelFiles(() => attempt(requests, true), { keepEngine: true });
+  if (locked.length) await ctx.changeModelFiles(() => attempt(locked, false));
+  ctx.broadcast();
+  if (requests.length === 1 && errors.length) throw new Error(errors[0].message);
+  return { deleted, errors };
+}
 
 /** Model library: folders, external roots, collections and Civitai. */
 export function libraryHandlers(ctx: HandlerContext) {
@@ -34,9 +65,12 @@ export function libraryHandlers(ctx: HandlerContext) {
       return ctx.modelLocations.snapshot();
     },
     deleteModel: async request => {
-      await ctx.changeModelFiles(() => ctx.modelLocations.deleteModel(request, filename => shell.trashItem(filename)));
-      ctx.broadcast();
+      await deleteModels(ctx, [request]);
       return ctx.snapshot();
+    },
+    deleteModels: async requests => {
+      const result = await deleteModels(ctx, z.array(deleteRequest).min(1).max(500).parse(requests));
+      return { ...ctx.snapshot(), deletedModelIds: result.deleted, modelDeleteErrors: result.errors };
     },
     moveModel: async request => {
       await ctx.changeModelFiles(() => ctx.modelLocations.moveModel(request));

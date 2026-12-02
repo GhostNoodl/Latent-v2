@@ -82,6 +82,7 @@ const api: LatentAPI = {
   chooseExternalModelRoot: kind => invoke('chooseExternalModelRoot', kind),
   unregisterExternalModelRoot: id => invoke('unregisterExternalModelRoot', id),
   deleteModel: request => invoke('deleteModel', request),
+  deleteModels: requests => invoke('deleteModels', requests),
   createModelFolder: request => invoke('createModelFolder', request),
   moveModel: request => invoke('moveModel', request),
   recoverModelLocations: () => invoke('recoverModelLocations'),
@@ -165,6 +166,7 @@ const api: LatentAPI = {
   copyOutputFile: id => invoke('copyOutputFile', id),
   revealOutput: id => invoke('revealOutput', id),
   trashOutputs: ids => invoke('trashOutputs', ids),
+  undoTrashOutputs: undoId => invoke('undoTrashOutputs', undoId),
   openOutput: id => invoke('openOutput', id),
   onSnapshot: listener => {
     const handler = (_event: Electron.IpcRendererEvent, changes: SnapshotChanges) => listener(changes);

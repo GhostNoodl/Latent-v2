@@ -17,6 +17,7 @@ import {
   Search,
   Shuffle,
   Star,
+  Trash2,
   X,
 } from 'lucide-react';
 import { ReviewMode } from './ReviewMode';
@@ -24,7 +25,7 @@ import { ImageMenu } from './ImageMenu';
 import { KEEPERS, libraryFacets, matchesFilters, type LibraryFilters } from './library-filters';
 import type { GenerationRecord } from '../shared/types';
 import type { CollectionActions, CollectionSnapshot } from '../shared/collections-types';
-import { ConfirmDialog, Modal, Notice, shortDate, type RunAction } from './ui';
+import { Modal, Notice, shortDate, type RunAction } from './ui';
 import { CollectionMembershipDialog, CollectionToolbar } from './Collections';
 import { RecipeExtras } from './RecipeExtras';
 import { startRecordDrag } from './image-drag';
@@ -102,6 +103,8 @@ interface HistoryProps {
   library?: boolean;
   scrollable?: boolean;
   imageVersions?: ImageVersionSettings;
+  /** Deletes right away (with Undo); without it the pictures go straight to the Recycle Bin. */
+  onTrash?: (records: GenerationRecord[]) => void;
 }
 export function History({
   records,
@@ -121,6 +124,7 @@ export function History({
   library = false,
   scrollable = false,
   imageVersions = DEFAULT_IMAGE_VERSIONS,
+  onTrash,
 }: HistoryProps) {
   const groups = useMemo(() => groupImageVersions(records), [records]);
   const groupOf = useMemo(
@@ -158,9 +162,9 @@ export function History({
   const [collectionRecord, setCollectionRecord] = useState<GenerationRecord>();
   const [menu, setMenu] = useState<{ record: GenerationRecord; x: number; y: number }>();
   const [details, setDetails] = useState<GenerationRecord>();
-  const [trashing, setTrashing] = useState<GenerationRecord[]>();
-  /** How many pictures Review binned; their hidden versions ride along in `trashing`. */
-  const [binnedCount, setBinnedCount] = useState<number>();
+  /** Tiles picked with Ctrl or Shift click, to delete several at once. */
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const pickAnchor = useRef<string | undefined>(undefined);
   const pageSize = library ? 24 : 4;
   const collection = library
     ? collections?.collections.find(item => item.kind === 'image' && item.id === collectionId)
@@ -205,6 +209,39 @@ export function History({
     const group = grouping && groupOf.get(record.id);
     if (!group || group.lead.id !== record.id) return [record];
     return [record, ...group.versions.filter(version => version.id !== record.id && !grouping.has(version.id))];
+  };
+  const trash = (list: GenerationRecord[]) => {
+    if (!list.length) return;
+    if (onTrash) onTrash(list);
+    else void run(`trash-${list[0].id}`, () => window.latent.trashOutputs(list.map(record => record.id)));
+  };
+  const shownIds = new Set(filtered.map(record => record.id));
+  const pickedRecords = filtered.filter(record => picked.has(record.id));
+  const trashPicked = () => {
+    trash(pickedRecords.flatMap(tileRecords));
+    setPicked(new Set());
+  };
+  /** Ctrl-click toggles one tile, Shift-click picks the run from the last one. False for a plain click. */
+  const pickClick = (record: GenerationRecord, event: React.MouseEvent) => {
+    if (event.shiftKey && pickAnchor.current && shownIds.has(pickAnchor.current)) {
+      const from = filtered.findIndex(item => item.id === pickAnchor.current);
+      const to = filtered.findIndex(item => item.id === record.id);
+      const span = filtered.slice(Math.min(from, to), Math.max(from, to) + 1).map(item => item.id);
+      setPicked(current => new Set([...current, ...span]));
+      return true;
+    }
+    if (event.ctrlKey || event.metaKey || event.shiftKey) {
+      pickAnchor.current = record.id;
+      setPicked(current => {
+        const next = new Set(current);
+        if (!next.delete(record.id)) next.add(record.id);
+        return next;
+      });
+      return true;
+    }
+    pickAnchor.current = record.id;
+    if (picked.size) setPicked(new Set());
+    return false;
   };
   const safePage = Math.min(page, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   // A scrolling strip draws a screenful at a time and grows as you near its end, so a library of
@@ -259,7 +296,9 @@ export function History({
         <div>
           <h3>{library ? 'All your images' : 'Image history'}</h3>
           <p className="muted small">
-            {library ? 'Images and their recipes, kept together.' : 'Newest first · saved to this studio'}
+            {library
+              ? 'Images and their recipes, kept together. Ctrl or Shift click to pick several.'
+              : 'Newest first · saved to this studio'}
           </p>
         </div>
         {!scrollable && (
@@ -420,22 +459,32 @@ export function History({
                   ),
                 );
               });
-            if (bin.length) {
-              setBinnedCount(bin.length);
-              setTrashing(bin.flatMap(tileRecords));
-            }
+            if (bin.length) trash(bin.flatMap(tileRecords));
           }}
         />
+      )}
+      {pickedRecords.length > 0 && (
+        <div className="history-picked" role="toolbar" aria-label="Picked images">
+          <span>{pickedRecords.length} picked</span>
+          <button type="button" className="danger-button" onClick={trashPicked}>
+            <Trash2 size={14} /> Delete
+          </button>
+          <button type="button" className="text-button" onClick={() => setPicked(new Set())}>
+            <X size={13} /> Clear
+          </button>
+        </div>
       )}
       {visible.length ? (
         <div className="history-grid">
           {visible.map(record => (
-            <article className="history-item" key={record.id}>
+            <article className={`history-item ${picked.has(record.id) ? 'picked' : ''}`} key={record.id}>
               <button
                 type="button"
                 className="history-preview"
                 aria-pressed={record.id === (grouping ? selectedTileId : selectedId)}
-                onClick={() => onSelect(record)}
+                onClick={event => {
+                  if (!pickClick(record, event)) onSelect(record);
+                }}
                 draggable
                 onDragStart={event => startRecordDrag(event, record)}
                 onContextMenu={event => {
@@ -450,7 +499,12 @@ export function History({
                   }
                   if (event.key === 'Delete') {
                     event.preventDefault();
-                    setTrashing(tileRecords(record));
+                    if (picked.size) trashPicked();
+                    else trash(tileRecords(record));
+                  }
+                  if (event.key === 'Escape' && picked.size) {
+                    event.preventDefault();
+                    setPicked(new Set());
                   }
                 }}
                 title={(record.resolvedPrompt ?? record.draft.prompt) || record.filename}
@@ -562,39 +616,9 @@ export function History({
                 label: `View ${imageVersionLabel(version).toLowerCase()} version`,
                 run: () => onSelect(version),
               })),
-            onTrash: record => setTrashing(tileRecords(record)),
+            onTrash: record => (picked.has(record.id) && picked.size > 1 ? trashPicked() : trash(tileRecords(record))),
           }}
         />
-      )}
-      {trashing && (
-        <ConfirmDialog
-          title={
-            binnedCount
-              ? `Bin ${binnedCount} image${binnedCount === 1 ? '' : 's'}?`
-              : trashing.length > 1
-                ? `Delete ${trashing.length} images?`
-                : 'Delete this image?'
-          }
-          confirmLabel="Move to Recycle Bin"
-          onClose={() => {
-            setTrashing(undefined);
-            setBinnedCount(undefined);
-          }}
-          onConfirm={() =>
-            void run('trash-outputs', () => window.latent.trashOutputs(trashing.map(record => record.id)))
-          }
-        >
-          <p>
-            {binnedCount
-              ? `These move to the Recycle Bin${trashing.length > binnedCount ? ', along with their other versions' : ''}.`
-              : trashing.length > 1
-                ? `This removes the image and its ${trashing.length - 1} other version${trashing.length > 2 ? 's' : ''} (${[
-                    ...new Set(trashing.slice(1).map(record => imageVersionLabel(record).toLowerCase())),
-                  ].join(', ')}) from your library.`
-                : 'This removes the image from your library.'}{' '}
-            Changed your mind later? Restore it from the Recycle Bin and it comes right back.
-          </p>
-        </ConfirmDialog>
       )}
       {details && (
         <Modal title="Image settings" onClose={() => setDetails(undefined)}>

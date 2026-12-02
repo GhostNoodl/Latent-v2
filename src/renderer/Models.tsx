@@ -3,10 +3,10 @@ import { LocalModelMetadata } from './LocalModelMetadata';
 import { ModelMenu } from './ModelMenu';
 import { ModelArtwork, modelDisplayName } from './ModelPicker';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowRight, Boxes, ExternalLink, FileInput, Pencil, RefreshCw, Save, Search } from 'lucide-react';
+import { ArrowRight, Boxes, ExternalLink, FileInput, Pencil, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import type { ActionSnapshot, AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
 import type { CollectionActions, CollectionSnapshot } from '../shared/collections-types';
-import { Busy, Field, Modal, Notice, bytes, type RunAction } from './ui';
+import { Busy, ConfirmDialog, Field, Modal, Notice, bytes, type RunAction } from './ui';
 import { ModelLocationsUI } from './ModelLocationsUI';
 import { CollectionMembershipButton } from './Collections';
 
@@ -43,6 +43,12 @@ export function Models({
   const [editedFamily, setEditedFamily] = useState<ModelAsset['family']>('unknown');
   const [editedTriggers, setEditedTriggers] = useState('');
   const [metadataSaving, setMetadataSaving] = useState(false);
+  /** Cards picked with Ctrl or Shift click, to delete several at once. */
+  const [picked, setPicked] = useState<ReadonlySet<string>>(() => new Set());
+  const pickAnchor = useRef<string | undefined>(undefined);
+  const [confirmDelete, setConfirmDelete] = useState<ModelAsset[]>();
+  /** Models on their way to the Recycle Bin: hidden right away. */
+  const [deleting, setDeleting] = useState<ReadonlySet<string>>(() => new Set());
   const editorRevision = useRef(0),
     savingMetadata = useRef(false),
     mounted = useRef(true);
@@ -58,6 +64,7 @@ export function Models({
   const members = collection ? new Set(collection.memberIds) : undefined;
   const models = snapshot.models.filter(
     model =>
+      !deleting.has(model.id) &&
       (!members || members.has(model.id)) &&
       model.kind === kind &&
       `${modelDisplayName(model, snapshot.settings.civitaiDisplayMetadata !== false)} ${model.name} ${model.filename} ${model.family} ${model.triggers.join(' ')}`
@@ -99,6 +106,61 @@ export function Models({
       onCollectionChange!(await collectionActions!.addMembers(destination, [modelId]));
       if (source) onCollectionChange!(await collectionActions!.removeMembers(source, [modelId]));
     });
+  }
+  const deletable = (model: ModelAsset) => !model.id.startsWith('external:') && Boolean(model.sha256);
+  const pickedModels = models.filter(model => picked.has(model.id));
+  /** Ctrl-click toggles one card, Shift-click picks the run from the last one. False for a plain click. */
+  function pickClick(model: ModelAsset, event: React.MouseEvent) {
+    if ((event.target as HTMLElement).closest('button,input,select,summary,a,details')) return false;
+    if (event.shiftKey && pickAnchor.current && models.some(item => item.id === pickAnchor.current)) {
+      const from = models.findIndex(item => item.id === pickAnchor.current);
+      const to = models.findIndex(item => item.id === model.id);
+      const span = models.slice(Math.min(from, to), Math.max(from, to) + 1).filter(deletable);
+      setPicked(current => new Set([...current, ...span.map(item => item.id)]));
+      return true;
+    }
+    if (event.ctrlKey || event.metaKey) {
+      pickAnchor.current = model.id;
+      if (!deletable(model)) return true;
+      setPicked(current => {
+        const next = new Set(current);
+        if (!next.delete(model.id)) next.add(model.id);
+        return next;
+      });
+      return true;
+    }
+    pickAnchor.current = model.id;
+    return false;
+  }
+  function deleteModels(list: ModelAsset[]) {
+    const targets = list.filter(deletable);
+    if (!targets.length) return;
+    const ids = targets.map(model => model.id);
+    setDeleting(current => new Set([...current, ...ids]));
+    setPicked(current => new Set([...current].filter(id => !ids.includes(id))));
+    void run(
+      `delete-models-${ids[0]}`,
+      async () => {
+        try {
+          const result = await window.latent.deleteModels(
+            targets.map(model => ({ modelId: model.id, expectedSha256: model.sha256! })),
+          );
+          if (mounted.current) receive(result);
+          if (result.modelDeleteErrors.length) {
+            const first = result.modelDeleteErrors[0];
+            const name = targets.find(model => model.id === first.modelId)?.name ?? 'A model';
+            throw new Error(
+              result.modelDeleteErrors.length === 1
+                ? `${name} wasn't deleted. ${first.message}`
+                : `${result.modelDeleteErrors.length} models weren't deleted. ${first.message}`,
+            );
+          }
+        } finally {
+          if (mounted.current) setDeleting(current => new Set([...current].filter(id => !ids.includes(id))));
+        }
+      },
+      targets.length === 1 ? `${targets[0].name} deleted.` : `${targets.length} models deleted.`,
+    );
   }
   const familyName = (family: ModelAsset['family']) =>
     family === 'unknown' ? 'Family not tagged' : family === 'sdxl' ? 'SDXL' : 'Illustrious';
@@ -196,7 +258,8 @@ export function Models({
       </div>
       <Notice>
         Your models stay in this studio. Import a copy, browse Discover, or add files to{' '}
-        <span className="inline-path">{snapshot.paths.models}</span> and refresh.
+        <span className="inline-path">{snapshot.paths.models}</span> and refresh. Ctrl or Shift click cards to pick
+        several.
       </Notice>
       <label className="search-field">
         <Search size={17} />
@@ -255,12 +318,39 @@ export function Models({
               {models.length} {kind === 'checkpoint' ? 'checkpoints' : 'LoRAs'}
             </span>
           </div>
+          {pickedModels.length > 0 && (
+            <div className="history-picked" role="toolbar" aria-label="Picked models">
+              <span>
+                {pickedModels.length} picked · {bytes(pickedModels.reduce((sum, model) => sum + model.bytes, 0))}
+              </span>
+              <button type="button" className="danger-button" onClick={() => setConfirmDelete(pickedModels)}>
+                <Trash2 size={14} /> Delete
+              </button>
+              <button type="button" className="text-button" onClick={() => setPicked(new Set())}>
+                <X size={13} /> Clear
+              </button>
+            </div>
+          )}
+          {deleting.size > 0 && (
+            <p className="muted small" role="status">
+              <Busy active /> Deleting {deleting.size === 1 ? 'a model' : `${deleting.size} models`}…
+            </p>
+          )}
           {models.length ? (
             <div className="model-grid">
               {models.map(model => (
                 <article
-                  className="model-card"
+                  className={`model-card ${picked.has(model.id) ? 'picked' : ''}`}
                   key={model.id}
+                  aria-selected={picked.size ? picked.has(model.id) : undefined}
+                  onClick={event => {
+                    if (pickClick(model, event)) event.preventDefault();
+                    else if (
+                      picked.size &&
+                      !(event.target as HTMLElement).closest('button,input,select,summary,a,details')
+                    )
+                      setPicked(new Set());
+                  }}
                   draggable={Boolean(collectionActions) && !folderPending}
                   onDragStart={event => {
                     if ((event.target as HTMLElement).closest('button,input,select,summary,a')) {
@@ -277,10 +367,20 @@ export function Models({
                     setMenu({ model, x: event.clientX, y: event.clientY });
                   }}
                   onKeyDown={event => {
+                    if (event.target !== event.currentTarget) return;
                     if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
                       event.preventDefault();
                       const rect = event.currentTarget.getBoundingClientRect();
                       setMenu({ model, x: rect.left + 12, y: rect.top + 12 });
+                    }
+                    if (event.key === 'Delete') {
+                      event.preventDefault();
+                      const list = picked.size ? pickedModels : [model];
+                      if (list.some(deletable)) setConfirmDelete(list.filter(deletable));
+                    }
+                    if (event.key === 'Escape' && picked.size) {
+                      event.preventDefault();
+                      setPicked(new Set());
                     }
                   }}
                 >
@@ -420,8 +520,31 @@ export function Models({
           showCivitai={snapshot.settings.civitaiDisplayMetadata !== false}
           onClose={() => setMenu(undefined)}
           onDetails={() => setContextModel(menu.model)}
+          onDelete={() =>
+            setConfirmDelete(picked.has(menu.model.id) && pickedModels.length > 1 ? pickedModels : [menu.model])
+          }
           run={run}
         />
+      )}
+      {confirmDelete && (
+        <ConfirmDialog
+          title={
+            confirmDelete.length === 1
+              ? `Delete ${modelDisplayName(confirmDelete[0], snapshot.settings.civitaiDisplayMetadata !== false)}?`
+              : `Delete ${confirmDelete.length} models?`
+          }
+          confirmLabel="Delete"
+          onClose={() => setConfirmDelete(undefined)}
+          onConfirm={() => deleteModels(confirmDelete)}
+        >
+          <p>
+            {confirmDelete.every(model => model.status === 'missing')
+              ? confirmDelete.length === 1
+                ? 'It comes off the list. The file is already gone.'
+                : 'They come off the list. The files are already gone.'
+              : `${bytes(confirmDelete.reduce((sum, model) => sum + (model.status === 'missing' ? 0 : model.bytes), 0))} goes to the Recycle Bin. Restore it from there if you change your mind.`}
+          </p>
+        </ConfirmDialog>
       )}
       {contextModel && (
         <LocalModelMetadata model={contextModel} onClose={() => setContextModel(undefined)} onUpdated={receive} />

@@ -374,6 +374,8 @@ export interface AppSnapshot {
   telegram?: import('./telegram-types').TelegramStatus;
   phone?: import('./phone-types').PhoneStatus;
   dismissedActivity?: { queue: string[]; notifications: string[] };
+  /** Finished jobs whose pictures were all deleted; the queue leaves them out. */
+  hiddenJobIds?: string[];
   notifications?: Array<{
     id: string;
     title: string;
@@ -556,6 +558,10 @@ export interface LatentAPI {
   refreshModels(): Promise<ActionSnapshot>;
   importModels(kind: ModelKind): Promise<ActionSnapshot>;
   deleteModel(request: { modelId: string; expectedSha256: string }): Promise<ActionSnapshot>;
+  /** Moves several models to the Recycle Bin at once; says which ones went and which didn't. */
+  deleteModels(
+    requests: { modelId: string; expectedSha256: string }[],
+  ): Promise<ActionSnapshot & { deletedModelIds: string[]; modelDeleteErrors: { modelId: string; message: string }[] }>;
   updateModel(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }): Promise<ActionSnapshot>;
   downloadModel(request: ModelDownloadRequest): Promise<void>;
   cancelDownload(id: string): Promise<void>;
@@ -573,7 +579,10 @@ export interface LatentAPI {
   revealOutput(id: string): Promise<void>;
   openOutput(id: string): Promise<void>;
   /** Moves saved images to the Recycle Bin; restoring them there brings them back. */
-  trashOutputs(ids: string[]): Promise<void>;
+  /** Hides the pictures now and moves them to the Recycle Bin a few seconds later. */
+  trashOutputs(ids: string[]): Promise<{ undoId: string }>;
+  /** Brings pictures back while they're still waiting; false when it's too late. */
+  undoTrashOutputs(undoId: string): Promise<boolean>;
   /** Receives the top-level snapshot fields that changed since the last delivery. */
   onSnapshot(listener: (changes: SnapshotChanges) => void): () => void;
   onBeforeClose(listener: () => Promise<void>): () => void;

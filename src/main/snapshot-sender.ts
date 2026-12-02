@@ -20,7 +20,7 @@ export interface SnapshotSources {
   };
 }
 /** Wildcard lists can be megabytes, saved sources hundreds of KB; both return one object per saved version. */
-const STABLE_FIELDS = new Set(['wildcards', 'sourceImages']);
+const STABLE_FIELDS = new Set(['wildcards', 'sourceImages', 'hiddenJobIds']);
 /** Every few seconds all jobs are compared, in case one changed without saying so. */
 const JOB_RECHECK_MS = 5000;
 
