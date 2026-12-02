@@ -392,6 +392,19 @@
 .studio .characters .characters-slider > span {
   display: flex;
   justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.studio .characters .characters-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.studio .characters .characters-number input {
+  width: 4.5em;
+  padding: 1px 4px;
+  font-size: 12px;
+  text-align: right;
 }
 .studio .characters .characters-touch {
   font-size: 12px;

@@ -58,6 +58,25 @@ it('turns on with two characters, takes a LoRA per character and keeps the setti
     click('+ mika_chan');
     expect(latest?.regions[0].positivePrompt).toBe('mika_chan');
 
+    const number = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="${label} number"]`)!;
+    const type = async (input: HTMLInputElement, text: string) =>
+      act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        setter.call(input, text);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    expect(number('Keep them apart').value).toBe('60');
+    expect(number('Blend edge').value).toBe('48');
+    await type(number('Keep them apart'), '83');
+    expect(latest?.separation).toBeCloseTo(0.83);
+    await type(number('Blend edge'), '20');
+    expect(latest?.regions.every(region => region.feather === 20)).toBe(true);
+    await type(number('Blend edge'), '999');
+    expect(latest?.regions[0].feather).toBe(20);
+    await act(async () => number('Blend edge').dispatchEvent(new FocusEvent('focusout', { bubbles: true })));
+    expect(latest?.regions[0].feather).toBe(128);
+    expect(number('Blend edge').value).toBe('128');
+
     click('Add character');
     expect(latest?.regions).toHaveLength(3);
     click('Top and bottom');
