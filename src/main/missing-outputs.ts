@@ -12,10 +12,13 @@ const CONCURRENCY = 32;
  */
 export class MissingOutputs {
   private missing = new Set<string>();
+  /** Images waiting to go to the Recycle Bin: hidden now, files still on disk so Undo can bring them back. */
+  private held = new Set<string>();
   private running?: Promise<boolean>;
   private pendingFull = false;
   private pendingFiles = new Set<string>();
   private shown?: { records: readonly GenerationRecord[]; revision: number; visible: GenerationRecord[] };
+  private gone?: { records: readonly GenerationRecord[]; revision: number; jobIds: string[] };
   /** Bumps whenever the set of hidden images changes. */
   revision = 0;
   constructor(
@@ -24,15 +27,51 @@ export class MissingOutputs {
     private readonly changed: () => void,
   ) {}
   has(id: string): boolean {
-    return this.missing.has(id);
+    return this.missing.has(id) || this.held.has(id);
+  }
+  /** Hides images right away, before their files are touched. */
+  hold(ids: Iterable<string>) {
+    let changed = false;
+    for (const id of ids)
+      if (!this.held.has(id)) {
+        this.held.add(id);
+        changed = true;
+      }
+    if (changed) {
+      this.revision++;
+      this.changed();
+    }
+  }
+  /** Shows held images again (Undo), or stops holding ones whose files are now gone. */
+  release(ids: Iterable<string>) {
+    let changed = false;
+    for (const id of ids) changed = this.held.delete(id) || changed;
+    if (changed) {
+      this.revision++;
+      this.changed();
+    }
   }
   /** The records still on disk. Repeated calls with the same list return the same array. */
   visible(records: readonly GenerationRecord[]): GenerationRecord[] {
     const shown = this.shown;
     if (shown && shown.records === records && shown.revision === this.revision) return shown.visible;
-    const visible = records.filter(record => !this.missing.has(record.id));
+    const visible = records.filter(record => !this.has(record.id));
     this.shown = { records, revision: this.revision, visible };
     return visible;
+  }
+  /**
+   * Jobs whose every picture was deleted, so the queue's job history can drop them too.
+   * Repeated calls with the same list return the same array.
+   */
+  goneJobIds(records: readonly GenerationRecord[]): string[] {
+    const gone = this.gone;
+    if (gone && gone.records === records && gone.revision === this.revision) return gone.jobIds;
+    const kept = new Set<string>();
+    const deleted = new Set<string>();
+    for (const record of records) (this.has(record.id) ? deleted : kept).add(record.jobId);
+    const jobIds = [...deleted].filter(jobId => !kept.has(jobId));
+    this.gone = { records, revision: this.revision, jobIds };
+    return jobIds;
   }
   /**
    * Re-checks every image file, or only the ones at `files` when the caller knows what changed.

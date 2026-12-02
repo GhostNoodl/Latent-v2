@@ -229,7 +229,7 @@ export default function App() {
   const [bootError, setBootError] = useState('');
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const inFlight = useRef(new Set<string>());
-  const [notice, setNotice] = useState<{ text: string; error?: boolean }>();
+  const [notice, setNotice] = useState<{ text: string; error?: boolean; undo?: () => void }>();
   const [checkpointOpen, setCheckpointOpen] = useState(false);
   const [page, setPage] = useState<Page>('create');
   const [editDrop, setEditDrop] = useState<DroppedImage>();
@@ -299,9 +299,7 @@ export default function App() {
     setActivityPanel(previous => (open ? 'queue' : previous === 'queue' ? undefined : previous));
   const [queueHistoryLimit, setQueueHistoryLimit] = useState(5);
   const [presetsOpen, setPresetsOpen] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState<
-    { kind: 'preset'; preset: Preset } | { kind: 'image'; record: GenerationRecord }
-  >();
+  const [confirmDelete, setConfirmDelete] = useState<{ kind: 'preset'; preset: Preset }>();
   const [presetName, setPresetName] = useState('');
   const presetNameRevision = useRef(0);
   const [loraOpen, setLoraOpen] = useState(false);
@@ -618,6 +616,28 @@ export default function App() {
       inFlight.current.delete(key);
       setBusy(current => ({ ...current, [key]: false }));
     }
+  }, []);
+
+  /** Pictures vanish at once; Undo works until they reach the Recycle Bin a few seconds later. */
+  const trashImages = useCallback((records: readonly GenerationRecord[]) => {
+    const ids = [...new Set(records.map(record => record.id))];
+    if (!ids.length) return;
+    window.latent.trashOutputs(ids).then(
+      ({ undoId }) =>
+        setNotice({
+          text: ids.length === 1 ? 'Image deleted.' : `${ids.length} images deleted.`,
+          undo: () => {
+            setNotice(undefined);
+            window.latent.undoTrashOutputs(undoId).then(
+              back => {
+                if (!back) setNotice({ text: 'Too late, it’s in the Recycle Bin now.' });
+              },
+              error => setNotice({ text: actionErrorMessage(error), error: true }),
+            );
+          },
+        }),
+      error => setNotice({ text: actionErrorMessage(error), error: true }),
+    );
   }, []);
 
   async function trackUserWrite<T>(task: Promise<T>): Promise<T> {
@@ -961,8 +981,11 @@ export default function App() {
   const createMode = snapshot.settings.createMode ?? 'advanced';
   const hiddenSettings = createMode === 'simple' ? hiddenAdvancedSettings(draft) : [];
   const activeJobs = snapshot.jobs.filter(queueJobActive);
+  // A finished job whose pictures were all deleted leaves the list along with them.
+  const goneJobs = new Set(snapshot.hiddenJobIds);
   const queueItems = snapshot.jobs.filter(
-    job => queueJobActive(job) || !snapshot.dismissedActivity?.queue.includes(queueClearKey(job)),
+    job =>
+      queueJobActive(job) || (!goneJobs.has(job.id) && !snapshot.dismissedActivity?.queue.includes(queueClearKey(job))),
   );
   const visibleQueue = queueView(queueItems, queueHistoryLimit);
   const activity = snapshot.backendActivity;
@@ -2707,6 +2730,7 @@ export default function App() {
                     onCompare={compare}
                     imageVersions={imageVersions}
                     run={run}
+                    onTrash={trashImages}
                   />
                 </aside>
               </div>
@@ -2730,6 +2754,7 @@ export default function App() {
                   onCompare={compare}
                   imageVersions={imageVersions}
                   run={run}
+                  onTrash={trashImages}
                 />
                 {selected && (
                   <LibraryDetail
@@ -2928,7 +2953,7 @@ export default function App() {
             enhanceMax,
             onEdit: record => setQwenEditor({ record }),
             onVideo: openInVideo,
-            onTrash: record => setConfirmDelete({ kind: 'image', record }),
+            onTrash: record => trashImages([record]),
           }}
         />
       )}
@@ -3154,6 +3179,12 @@ export default function App() {
             {notice?.text || 'Settings loaded.'}
           </span>
           <div className="button-row">
+            {notice?.undo && (
+              <button onClick={notice.undo}>
+                <Undo2 size={15} />
+                Undo
+              </button>
+            )}
             {previousDraft && (
               <button onClick={undoRestore}>
                 <Undo2 size={15} />
@@ -3378,19 +3409,6 @@ export default function App() {
           }
         >
           <p>This preset is gone for good once you delete it. Images you made with it keep their recipes.</p>
-        </ConfirmDialog>
-      )}
-      {confirmDelete?.kind === 'image' && (
-        <ConfirmDialog
-          title="Delete this image?"
-          confirmLabel="Move to Recycle Bin"
-          onClose={() => setConfirmDelete(undefined)}
-          onConfirm={() => void run('trash-outputs', () => window.latent.trashOutputs([confirmDelete.record.id]))}
-        >
-          <p>
-            This removes the image from your library. Changed your mind later? Restore it from the Recycle Bin and it
-            comes right back.
-          </p>
         </ConfirmDialog>
       )}
     </div>

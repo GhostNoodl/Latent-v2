@@ -144,8 +144,8 @@ describe('grouped gallery', () => {
   });
 });
 
-describe('moving images to the Recycle Bin', () => {
-  const trashOutputs = vi.fn(async () => undefined);
+describe('deleting images', () => {
+  const trashOutputs = vi.fn(async () => ({ undoId: 'u' }));
   beforeEach(() => {
     trashOutputs.mockClear();
     (window as unknown as { latent: unknown }).latent = { trashOutputs };
@@ -157,30 +157,38 @@ describe('moving images to the Recycle Bin', () => {
   const menuItem = (label: string) =>
     Array.from(host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(item => item.textContent === label)!;
   const button = (label: string) =>
-    Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent === label)!;
+    Array.from(host.querySelectorAll<HTMLButtonElement>('button')).find(item => item.textContent?.trim() === label)!;
 
-  it('asks first, then trashes a grouped card together with its hidden versions', async () => {
-    render({ run });
+  it('deletes a grouped card together with its hidden versions, without asking', async () => {
+    const onTrash = vi.fn();
+    render({ run, onTrash });
     act(() => host.querySelectorAll<HTMLButtonElement>('.history-more')[1].click());
-    act(() => menuItem('Move to Recycle Bin').click());
-    expect(trashOutputs).not.toHaveBeenCalled();
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('its 3 other versions');
-    expect(document.activeElement?.textContent).toBe('Cancel');
-    await act(async () => button('Move to Recycle Bin').click());
-    const [[ids]] = trashOutputs.mock.calls as unknown as [[string[]]];
-    expect(ids[0]).toBe('face2');
-    expect([...ids].sort()).toEqual(['base', 'face1', 'face2', 'refined']);
+    act(() => menuItem('Delete').click());
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    const [[records]] = onTrash.mock.calls as unknown as [[GenerationRecord[]]];
+    expect(records[0].id).toBe('face2');
+    expect(records.map(record => record.id).sort()).toEqual(['base', 'face1', 'face2', 'refined']);
   });
 
-  it('trashes only the chosen image when grouping is off, and Cancel does nothing', async () => {
+  it('Delete key bins only the chosen image when grouping is off', async () => {
     render({ run, imageVersions: { ...DEFAULT_IMAGE_VERSIONS, group: false } });
     const tile = host.querySelectorAll<HTMLButtonElement>('.history-preview')[1];
-    act(() => tile.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })));
-    act(() => button('Cancel').click());
-    expect(host.querySelector('[role="dialog"]')).toBeNull();
-    act(() => tile.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })));
-    expect(host.querySelector('[role="dialog"]')?.textContent).toContain('This removes the image from your library.');
-    await act(async () => button('Move to Recycle Bin').click());
+    await act(async () => tile.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true })));
     expect(trashOutputs).toHaveBeenCalledWith(['face2']);
+  });
+
+  it('Ctrl and Shift click pick several, and Delete bins them all', async () => {
+    const onTrash = vi.fn();
+    const onSelect = vi.fn();
+    render({ run, onTrash, onSelect, imageVersions: { ...DEFAULT_IMAGE_VERSIONS, group: false } });
+    const tiles = () => host.querySelectorAll<HTMLButtonElement>('.history-preview');
+    act(() => tiles()[0].dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true })));
+    act(() => tiles()[2].dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true })));
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(host.querySelector('.history-picked')?.textContent).toContain('3 picked');
+    act(() => button('Delete').click());
+    const [[records]] = onTrash.mock.calls as unknown as [[GenerationRecord[]]];
+    expect(records).toHaveLength(3);
+    expect(host.querySelector('.history-picked')).toBeNull();
   });
 });

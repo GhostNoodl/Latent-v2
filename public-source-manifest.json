@@ -1164,6 +1164,14 @@
       "to": "tests/missing-outputs.test.ts"
     },
     {
+      "from": "src/main/output-trash.ts",
+      "to": "src/main/output-trash.ts"
+    },
+    {
+      "from": "tests/output-trash.test.ts",
+      "to": "tests/output-trash.test.ts"
+    },
+    {
       "from": "tests/source-saved-list.test.ts",
       "to": "tests/source-saved-list.test.ts"
     },

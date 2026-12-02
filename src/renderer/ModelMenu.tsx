@@ -1,4 +1,4 @@
-import { ArrowUpRight, Check, Copy, FolderOpen, Info, Plus, Tags } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, FolderOpen, Info, Plus, Tags, Trash2 } from 'lucide-react';
 import type { ModelAsset } from '../shared/types';
 import { ContextMenu } from './ContextMenu';
 import { thumbnailUrl } from './thumbnail-url';
@@ -15,6 +15,7 @@ export function ModelMenu({
   onUse,
   useLabel,
   onDetails,
+  onDelete,
   run,
 }: {
   model: ModelAsset;
@@ -27,6 +28,8 @@ export function ModelMenu({
   onUse?(): void;
   useLabel?: string;
   onDetails(): void;
+  /** Deletes the model (the caller asks once first). */
+  onDelete?(): void;
   run: RunAction;
 }) {
   const triggers = model.triggers.filter(Boolean);
@@ -87,6 +90,16 @@ export function ModelMenu({
             icon: <FolderOpen size={15} />,
             onSelect: () => void run('reveal-model', () => window.latent.revealModel(model.id)),
           },
+        ],
+        [
+          onDelete &&
+            !model.id.startsWith('external:') &&
+            !!model.sha256 && {
+              label: model.status === 'missing' ? 'Remove from list' : 'Delete',
+              icon: <Trash2 size={15} />,
+              danger: true,
+              onSelect: onDelete,
+            },
         ],
       ]}
     />

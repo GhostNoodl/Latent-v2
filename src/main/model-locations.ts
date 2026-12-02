@@ -380,7 +380,7 @@ export class ModelLocationService implements ModelLocationLookup {
         release = await this.models.leaseFiles([filename]);
       try {
         const stat = await this.statIfPresent(filename);
-        const verified = stat ? await this.verifiedFile(filename, request.expectedSha256) : undefined;
+        const verified = stat ? await this.knownOrVerifiedFile(model.id, filename, request.expectedSha256) : undefined;
         if (verified) {
           if (verified.nlink !== 1n)
             throw new Error('Linked model files are preserved. Remove the link outside Latent.');
@@ -414,7 +414,11 @@ export class ModelLocationService implements ModelLocationLookup {
               current.isSymbolicLink()
             )
               throw new Error('The file changed before removal. Refresh and try again.');
-            await recycle(filename);
+            try {
+              await recycle(filename);
+            } catch (error) {
+              throw new RecycleFailed(error);
+            }
           }
         } catch (error) {
           this.write(index);
@@ -604,6 +608,28 @@ export class ModelLocationService implements ModelLocationLookup {
     const parent = path.posix.dirname(relative);
     return path.join(await this.directory(kind, parent === '.' ? '' : parent), path.posix.basename(relative));
   }
+  /**
+   * Skips re-reading gigabytes when the file's size and times still match the ones its hash was
+   * saved with (the same test the library scan trusts); otherwise hashes it again.
+   */
+  private async knownOrVerifiedFile(modelId: string, filename: string, sha256: string) {
+    const known = this.store.modelMetadata<{ sha256?: string; size?: number; mtimeMs?: number; ctimeMs?: number }>(
+      modelId,
+    );
+    const plain = await fsp.lstat(filename);
+    if (
+      known?.sha256 === sha256 &&
+      plain.isFile() &&
+      !plain.isSymbolicLink() &&
+      known.size === plain.size &&
+      known.mtimeMs === plain.mtimeMs &&
+      known.ctimeMs === plain.ctimeMs
+    ) {
+      const stat = await fsp.lstat(filename, { bigint: true });
+      if (Number(stat.size) === plain.size) return stat;
+    }
+    return this.verifiedFile(filename, sha256);
+  }
   private async verifiedFile(filename: string, sha256: string, expected?: Identity) {
     const stat = await fsp.lstat(filename, { bigint: true });
     if (!stat.isFile() || stat.isSymbolicLink() || (expected && !sameIdentity(stat, expected)))
@@ -642,5 +668,13 @@ export class ModelLocationService implements ModelLocationLookup {
     await visit('checkpoint', '');
     await visit('lora', '');
     this.folders = folders.sort((a, b) => a.kind.localeCompare(b.kind) || a.relativePath.localeCompare(b.relativePath));
+  }
+}
+
+/** The Recycle Bin refused the file, usually because a program (often the engine) has it open. */
+export class RecycleFailed extends Error {
+  constructor(readonly cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause));
+    this.name = 'RecycleFailed';
   }
 }

@@ -50,6 +50,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { containedPath, inside } from './paths';
 import { MissingOutputs } from './missing-outputs';
+import { OutputTrash } from './output-trash';
 import { createStartupPaths } from './portable-studio';
 import { privateShellPath } from './shell-path';
 import { StudioStore } from './store';
@@ -157,6 +158,7 @@ let videoExtras: VideoExtrasService;
 let videoInspector: VideoMediaInspector;
 let modelTransferActions: ModelTransferActions;
 let missingOutputs: MissingOutputs;
+let outputTrash: OutputTrash;
 let outputsWatcher: FSWatcher | undefined;
 let outputsCheckTimer: NodeJS.Timeout | undefined;
 const videoFixture = videoPlaybackFixtureFile({
@@ -234,6 +236,7 @@ function actionSnapshot(): ActionSnapshot {
 function lightSnapshot(): LightSnapshot {
   return {
     setupActivity: setupActivitySnapshot(),
+    hiddenJobIds: missingOutputs.goneJobIds(store.records()),
     dismissedActivity: store.getState('activity.dismissed', { queue: [], notifications: [] }),
     notifications: store.getState('notifications', []),
     video: videoStatus(),
@@ -393,7 +396,11 @@ function modelChangeBlockedReason(): string | undefined {
     return 'Wait for model downloads to finish before changing files.';
   return undefined;
 }
-async function changeModelFiles<T>(operation: () => Promise<T>): Promise<T> {
+/**
+ * Runs a model file change with the engine paused, or with it left running when `keepEngine` is
+ * set (a delete that the engine isn't holding open has no reason to wait for a restart).
+ */
+async function changeModelFiles<T>(operation: () => Promise<T>, { keepEngine = false } = {}): Promise<T> {
   const blocked = modelChangeBlockedReason();
   if (blocked) throw new Error(blocked);
   modelChangeInProgress = true;
@@ -402,6 +409,12 @@ async function changeModelFiles<T>(operation: () => Promise<T>): Promise<T> {
     return await jobs.withRuntimeMaintenance(
       async () => {
         await backendActivity.assertIdle('change model files');
+        if (keepEngine)
+          try {
+            return await operation();
+          } finally {
+            await models.refresh();
+          }
         return withPausedModelEngine(
           backend,
           operation,
@@ -702,6 +715,43 @@ async function initialize() {
     record => containedPath(paths.outputs, record.filename),
     broadcast,
   );
+  outputTrash = new OutputTrash({
+    delayMs: 10_000,
+    hold: ids => missingOutputs.hold(ids),
+    release: ids => missingOutputs.release(ids),
+    files: async ids => {
+      const files: string[] = [];
+      for (const recordId of ids) {
+        try {
+          files.push(await privateShellPath(paths.outputs, await outputPath(recordId)));
+        } catch (error) {
+          // Already gone from disk: nothing left to move.
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        }
+      }
+      return files;
+    },
+    recycle: async file => {
+      try {
+        await shell.trashItem(file);
+      } catch (error) {
+        if (
+          await fs.access(file).then(
+            () => true,
+            () => false,
+          )
+        )
+          throw error;
+      }
+    },
+    checked: files => missingOutputs.refresh(files),
+    failed: (count, error) =>
+      notify(
+        'notifyError',
+        count === 1 ? 'An image could not be deleted' : `${count} images could not be deleted`,
+        `They are back in your library. ${errorMessage(error)}`,
+      ),
+  });
   draft = store.draft();
   models = new ModelService(paths, store, broadcast);
   assistant = new AssistantService({
@@ -1078,6 +1128,8 @@ async function initialize() {
         throw new Error('Stop the engine and finish downloads before changing storage.');
       if (pendingOperations.size > 1)
         throw new Error('Wait for other studio operations to finish before changing storage.');
+      // Deleted pictures go to the Recycle Bin first, so they aren't copied along.
+      await outputTrash.flush();
       storageChanging = true;
       try {
         const chosen = await dialog.showOpenDialog({
@@ -1305,19 +1357,11 @@ async function initialize() {
       shell.showItemInFolder(await privateShellPath(paths.outputs, await outputPath(id.parse(recordId))));
     },
     trashOutputs: async recordIds => {
-      const files = await Promise.all(
-        z
-          .array(id)
-          .min(1)
-          .max(500)
-          .parse(recordIds)
-          .map(async recordId => privateShellPath(paths.outputs, await outputPath(recordId))),
-      );
-      // The Recycle Bin is the undo: restoring a file brings its image back on the next check.
-      for (const file of files) await shell.trashItem(file);
-      await missingOutputs.refresh();
-      broadcast();
+      // Pictures vanish now and reach the Recycle Bin a few seconds later, so Undo needs no restore.
+      const undoId = await outputTrash.stage(z.array(id).min(1).max(5000).parse(recordIds));
+      return { undoId };
     },
+    undoTrashOutputs: async undoId => outputTrash.undo(z.string().uuid().parse(undoId)),
     openOutput: async recordId => {
       const error = await shell.openPath(await privateShellPath(paths.outputs, await outputPath(id.parse(recordId))));
       if (error) throw new Error(error);
@@ -1669,6 +1713,7 @@ else {
         await telegram?.dispose();
         await phone?.dispose();
         await jobs?.dispose();
+        await outputTrash?.flush();
         const stoppedServices = await Promise.allSettled([
           backend?.dispose(),
           assistant?.dispose(),

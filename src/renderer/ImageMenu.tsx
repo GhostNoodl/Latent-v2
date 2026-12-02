@@ -170,7 +170,7 @@ export function ImageMenu({
         ],
         [
           actions.onTrash && {
-            label: 'Move to Recycle Bin',
+            label: 'Delete',
             icon: <Trash2 size={15} />,
             danger: true,
             onSelect: () => actions.onTrash!(record),
