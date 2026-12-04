@@ -148,6 +148,22 @@ describe('style from an image recipe', () => {
     expect(samplers).toHaveLength(2);
     for (const sampler of samplers) expect(sampler.inputs.model).toEqual([styled.plan.adapterNodeId, 0]);
   });
+  it('Character mode swaps in its own two files and remembers them', () => {
+    const files = {
+      adapter: { filename: 'noobIPAMARK1_mark1.safetensors', sha256: 'd'.repeat(64) },
+      encoder: { filename: 'CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors', sha256: 'e'.repeat(64) },
+    };
+    const character = { ...settings, mode: 'character' as const, weight: 0.5 };
+    const base = buildWorkflow(draft, [checkpoint], '7', 'job');
+    const result = augmentIPAdapterWorkflow(base, draft, character, reference, bundle(newEngine), undefined, files);
+    const types = Object.fromEntries(Object.values(result.workflow).map(node => [node.class_type, node.inputs]));
+    expect(types.IPAdapterModelLoader.ipadapter_file).toBe(files.adapter.filename);
+    expect(types.CLIPVisionLoader.clip_name).toBe(files.encoder.filename);
+    expect(types.IPAdapterAdvanced.weight_type).toBe('linear');
+    expect(result.plan.character).toEqual(files);
+    expect(() => augmentIPAdapterWorkflow(base, draft, character, reference, bundle(newEngine))).toThrow();
+    expect(build(draft).plan.character).toBeUndefined();
+  });
   it('says plainly what it cannot be mixed with', () => {
     expect(() => build({ ...draft, upscale: {} as GenerationDraft['upscale'] })).toThrow();
     expect(() => build({ ...draft, family: 'qwen' as GenerationDraft['family'] })).toThrow();
@@ -156,6 +172,7 @@ describe('style from an image recipe', () => {
 
 describe('style from an image panel', () => {
   const mount = (status: Parameters<typeof IPAdapterControls>[0]['status'], onSetup = vi.fn(async () => {})) => {
+    const onCharacter = vi.fn(async () => {});
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
     const host = document.createElement('div'),
       root = createRoot(host);
@@ -175,6 +192,7 @@ describe('style from an image panel', () => {
           }}
           onImportSource={async () => source}
           onSetup={onSetup}
+          onSetupCharacter={onCharacter}
           onCancelSetup={() => {}}
         />
       );
@@ -182,10 +200,10 @@ describe('style from an image panel', () => {
     act(() => root.render(<Fixture />));
     const button = (label: string) =>
       [...host.querySelectorAll('button')].find(item => item.textContent?.includes(label))!;
-    return { host, root, button, onSetup, latest: () => latest };
+    return { host, root, button, onSetup, onCharacter, latest: () => latest };
   };
   it('offers one button to get it, with no engine stop or start steps', async () => {
-    const view = mount({ state: 'not-installed', message: '' });
+    const view = mount({ state: 'not-installed', message: '', character: { state: 'not-installed', message: '' } });
     try {
       expect(view.host.textContent).not.toMatch(/Stop the engine|Turn on|IP Adapter|reviewed|staged/i);
       await act(async () => view.button('Get it').click());
@@ -196,12 +214,16 @@ describe('style from an image panel', () => {
     }
   });
   it('picks a recent picture, starts on Look, and switches what to copy', async () => {
-    const view = mount({ state: 'ready', message: '' });
+    const view = mount({ state: 'ready', message: '', character: { state: 'not-installed', message: '' } });
     try {
       await act(async () => view.host.querySelector<HTMLButtonElement>('.style-recent button')!.click());
       expect(view.latest()).toMatchObject({ sourceId: source.id, mode: 'style', weight: 0.8 });
       await act(async () => view.button('Layout').click());
       expect(view.latest()).toMatchObject({ mode: 'composition', weight: 0.9 });
+      await act(async () => view.button('Character').click());
+      expect(view.latest()).toMatchObject({ mode: 'character', weight: 0.5 });
+      await act(async () => view.button('Get Character').click());
+      expect(view.onCharacter).toHaveBeenCalled();
       await act(async () => view.button('Turn off').click());
       expect(view.latest()).toBeUndefined();
     } finally {

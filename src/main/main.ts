@@ -93,7 +93,7 @@ import { localVideoAvailability } from './video-availability';
 import { VideoQueueService } from './video-queue';
 import { isVideoJob } from '../shared/types';
 import { videoPlaybackFixtureFile, VIDEO_PLAYBACK_FIXTURE_ID } from './video-playback-fixture';
-import { IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import { CHARACTER_RELEASE, IPADAPTER_RELEASE } from '../shared/ipadapter-release';
 import { MODEL_CATALOG } from '../shared/model-catalog';
 import { draftSchema, parseSettingsPatch } from '../shared/validation';
 import { TelegramBotService } from './telegram-bot';
@@ -1555,6 +1555,7 @@ async function initialize() {
       IPADAPTER_RELEASE.modelCardUrl,
       IPADAPTER_RELEASE.encoderOriginUrl,
       IPADAPTER_RELEASE.codeSourceUrl,
+      CHARACTER_RELEASE.pageUrl,
       ...Object.values(CLOUD_PROVIDERS).map(provider => provider.keyUrl),
     ].filter(Boolean);
     try {

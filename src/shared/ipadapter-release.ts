@@ -98,3 +98,32 @@ export const IPADAPTER_RELEASE = Object.freeze({
     },
   ] as const,
 });
+
+/**
+ * Extra files for the Character mode: an IP-Adapter trained on anime models (NoobAI / Illustrious),
+ * which carries a character's hair, face and outfit into a new picture far better than the general
+ * one. It reads pictures with the larger CLIP ViT-bigG, so it brings its own image reader.
+ */
+export const CHARACTER_RELEASE = Object.freeze({
+  id: 'noob-ipa-mark1',
+  pageUrl: 'https://civitai.com/models/1000401',
+  license: 'Fair AI Public License 1.0-SD',
+  models: [
+    {
+      role: 'adapter',
+      filename: 'noobIPAMARK1_mark1.safetensors',
+      directory: 'ipadapter',
+      bytes: 1405172056,
+      sha256: '5cdb6a00be1b12579745b5bed0c7b83f0869073d8a864fa8cd50a9356601919a',
+      url: 'https://huggingface.co/subby2006/noob-ipa/resolve/main/noobIPAMARK1_mark1.safetensors',
+    },
+    {
+      role: 'clip-vision',
+      filename: 'CLIP-ViT-bigG-14-laion2B-39B-b160k.safetensors',
+      directory: 'clip_vision',
+      bytes: 3689912664,
+      sha256: '657723e09f46a7c3957df651601029f66b1748afb12b419816330f16ed45d64d',
+      url: `https://huggingface.co/h94/IP-Adapter/resolve/${modelRevision}/sdxl_models/image_encoder/model.safetensors`,
+    },
+  ] as const,
+});

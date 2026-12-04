@@ -3,7 +3,7 @@ import { Download, ImagePlus, Paintbrush, Wrench, X } from 'lucide-react';
 import type { SourceImageAsset } from '../shared/source-types';
 import type { GenerationRecord, ModelFamily } from '../shared/types';
 import type { IPAdapterSettings, IPAdapterStatus } from '../shared/ipadapter-types';
-import { IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import { CHARACTER_RELEASE, IPADAPTER_RELEASE } from '../shared/ipadapter-release';
 import { droppedImage, imageDropProps, sourceFromDrop } from './image-drag';
 import { Busy, Notice } from './ui';
 import './ipadapter.css';
@@ -23,28 +23,44 @@ export interface IPAdapterControlsProps {
   onChange(value: IPAdapterSettings | undefined): void;
   onImportSource(): Promise<SourceImageAsset | null>;
   onSetup(repair: boolean): Promise<unknown>;
+  /** Downloads the extra Character files. */
+  onSetupCharacter(): Promise<unknown>;
   onCancelSetup(): Promise<unknown> | void;
 }
 
 const MODES = [
+  {
+    id: 'character',
+    label: 'Character',
+    hint: 'Copies who’s in it: hair, face and outfit, in a new pose and place. Made for anime models. The art style comes along too.',
+  },
   { id: 'style', label: 'Look', hint: 'Copies the colors, lighting and art style. Your prompt decides what’s in it.' },
   { id: 'composition', label: 'Layout', hint: 'Copies where things sit in the frame. Your prompt decides the look.' },
   { id: 'balanced', label: 'Both', hint: 'Copies as much as it can: look, layout and some of the subject too.' },
 ] as const;
 
 /** Starting strength per mode: Look and Layout need a firm push, Both overpowers the prompt quickly. */
-const startingWeight = (mode: IPAdapterSettings['mode'], family: ModelFamily) =>
-  mode === 'balanced' ? (family === 'illustrious' ? 0.3 : 0.6) : mode === 'style' ? 0.8 : 0.9;
+export const startingWeight = (mode: IPAdapterSettings['mode'], family: ModelFamily) =>
+  mode === 'character'
+    ? 0.5
+    : mode === 'balanced'
+      ? family === 'illustrious'
+        ? 0.3
+        : 0.6
+      : mode === 'style'
+        ? 0.8
+        : 0.9;
 
 export function ipAdapterSettingsForSource(
   source: SourceImageAsset,
   family: ModelFamily,
   existing?: IPAdapterSettings,
+  mode: IPAdapterSettings['mode'] = 'style',
 ): IPAdapterSettings {
   return {
     ...(existing ?? {
-      mode: 'style',
-      weight: startingWeight('style', family),
+      mode,
+      weight: startingWeight(mode, family),
       startPercent: 0,
       endPercent: 1,
       framing: 'center-crop',
@@ -124,6 +140,7 @@ export function IPAdapterControls({
   onChange,
   onImportSource,
   onSetup,
+  onSetupCharacter,
   onCancelSetup,
 }: IPAdapterControlsProps) {
   const [busy, setBusy] = useState(false);
@@ -153,7 +170,9 @@ export function IPAdapterControls({
   const ready = status.state === 'ready';
   const settingUp = status.state === 'staging' || status.state === 'activating';
   const tooBig = source && source.normalized.width * source.normalized.height > 4 * 1024 * 1024;
-  const mode = MODES.find(item => item.id === value?.mode) ?? MODES[0];
+  const mode = MODES.find(item => item.id === value?.mode) ?? MODES[1];
+  const character = status.character;
+  const needsCharacter = value?.mode === 'character' && character.state !== 'ready';
   const recent = sources.filter(item => item.id !== value?.sourceId).slice(0, 5);
 
   function choose(picked: SourceImageAsset) {
@@ -212,8 +231,8 @@ export function IPAdapterControls({
         {!ready ? (
           <>
             <p className="muted small">
-              Show Latent a picture and it borrows the look for your next one: the colors, the lighting, the art style.
-              Your prompt still decides what’s in it. Works with SDXL and Illustrious models.
+              Show Latent a picture and it borrows from it for your next one: the look, the layout, or the character in
+              it. Your prompt still decides the rest. Works with SDXL and Illustrious models.
             </p>
             {settingUp ? (
               <div className="ipadapter-setup">
@@ -314,7 +333,8 @@ export function IPAdapterControls({
                   </>
                 ) : (
                   <p className="muted small">
-                    Latent borrows this picture’s look for your next one. Your prompt still decides what’s in it.
+                    Latent borrows this picture’s look, layout or character for your next one. Your prompt decides the
+                    rest.
                   </p>
                 )}
                 <div className="button-row">
@@ -351,10 +371,46 @@ export function IPAdapterControls({
                 ))}
               </div>
             )}
+            {needsCharacter && (
+              <div className="style-character-get">
+                {character.state === 'downloading' ? (
+                  <div className="ipadapter-setup">
+                    <Busy active />
+                    <progress max={100} value={character.progress ?? 0} />
+                    <span className="muted small">{character.message}</span>
+                    <button type="button" onClick={() => void run(async () => onCancelSetup())}>
+                      <X size={13} />
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <>
+                    {character.state === 'error' && <Notice error>{character.message}</Notice>}
+                    <div className="button-row">
+                      <button type="button" disabled={busy} onClick={() => void run(onSetupCharacter)}>
+                        <Download size={14} />
+                        {character.state === 'error' ? 'Try again' : 'Get Character · 5.1 GB'}
+                      </button>
+                      <a href={CHARACTER_RELEASE.pageUrl} target="_blank" rel="noreferrer" className="muted small">
+                        What is it?
+                      </a>
+                    </div>
+                    <p className="muted small">
+                      Character uses its own files, trained on anime models. One-time download, no restart.
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
             {value && (
               <>
                 <Percent label="Strength" max={150} value={value.weight} onChange={weight => change({ weight })} />
                 {value.weight === 0 && <p className="muted small">At 0% the style picture does nothing.</p>}
+                {value.mode === 'character' && value.weight > 0.6 && (
+                  <p className="muted small">
+                    Above 60% the old background and pose start leaking in. 40 to 60% is the sweet spot.
+                  </p>
+                )}
                 <details className="style-more">
                   <summary>More</summary>
                   <label className="checkbox-label">

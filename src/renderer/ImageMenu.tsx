@@ -16,6 +16,7 @@ import {
   Shuffle,
   Trash2,
   Type,
+  UserRound,
   Wand2,
 } from 'lucide-react';
 import { enhancementActionLabel } from '../shared/enhancement';
@@ -34,6 +35,8 @@ export interface ImageMenuActions {
   onVideo?(record: GenerationRecord): void;
   /** Borrow this picture's look for the next one (Style from an image). */
   onStyle?(record: GenerationRecord): void;
+  /** Carry this picture's character into the next one. */
+  onCharacter?(record: GenerationRecord): void;
   onView?(record: GenerationRecord): void;
   onDetails?(record: GenerationRecord): void;
   onCollections?(record: GenerationRecord): void;
@@ -113,6 +116,12 @@ export function ImageMenu({
             icon: <Paintbrush size={15} />,
             title: 'Borrow this picture’s look for your next one.',
             onSelect: () => actions.onStyle!(record),
+          },
+          actions.onCharacter && {
+            label: 'Copy this character',
+            icon: <UserRound size={15} />,
+            title: 'Put the character from this picture into your next one.',
+            onSelect: () => actions.onCharacter!(record),
           },
         ],
         [

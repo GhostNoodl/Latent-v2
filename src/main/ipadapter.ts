@@ -4,7 +4,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { AppPaths } from '../shared/types';
-import { IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import { CHARACTER_RELEASE, IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import type { CharacterFiles, IPAdapterCharacterStatus } from '../shared/ipadapter-types';
 import {
   ipAdapterBundleSchema,
   type IPAdapterModelValidation,
@@ -259,6 +260,9 @@ export class IPAdapterService {
   private controller?: AbortController;
   private disposed = false;
   private verified?: { key: string; bundle: ReviewedIPAdapterBundle };
+  private characterPending?: Promise<void>;
+  private characterController?: AbortController;
+  private characterChecked?: string;
   constructor(
     private paths: AppPaths,
     private changed: () => void,
@@ -276,7 +280,130 @@ export class IPAdapterService {
           ? 'Downloaded. Press Finish setup.'
           : 'Not set up yet. It’s a one-time 3.4 GB download.',
       bundle: active ?? staged,
+      character: this.characterPresent()
+        ? { state: 'ready', message: READY }
+        : { state: 'not-installed', message: 'Not set up yet. It’s a one-time 5.1 GB download.' },
     };
+  }
+  private characterFile(model: (typeof CHARACTER_RELEASE.models)[number]) {
+    return path.join(this.paths.models, model.directory, model.filename);
+  }
+  /** Quick look: both Character files are in place at their full size. */
+  private characterPresent() {
+    try {
+      return CHARACTER_RELEASE.models.every(model => {
+        const filename = this.characterFile(model);
+        guard(this.paths, filename);
+        const stat = fs.lstatSync(filename);
+        return stat.isFile() && !stat.isSymbolicLink() && stat.size === model.bytes;
+      });
+    } catch {
+      return false;
+    }
+  }
+  private characterFingerprint() {
+    try {
+      return CHARACTER_RELEASE.models
+        .map(model => {
+          const stat = fs.statSync(this.characterFile(model), { bigint: true });
+          return `${stat.size}|${stat.mtimeNs}|${stat.ino}`;
+        })
+        .join('\n');
+    } catch {
+      return undefined;
+    }
+  }
+  private setCharacter(character: IPAdapterCharacterStatus) {
+    this.update({ character });
+  }
+  /** Downloads the two Character files and puts them where the engine looks. No engine restart needed. */
+  async setupCharacter(): Promise<void> {
+    if (this.disposed) throw new Error('Latent is closing.');
+    if (this.characterPending) throw new Error('The character files are still downloading.');
+    if (this.current.state !== 'ready') throw new Error('Set up Style from an image first.');
+    const controller = new AbortController();
+    this.characterController = controller;
+    const signal = controller.signal;
+    this.characterChecked = undefined;
+    this.setCharacter({ state: 'downloading', progress: 0, message: 'Downloading…' });
+    this.characterPending = (async () => {
+      const total = CHARACTER_RELEASE.models.reduce((sum, model) => sum + model.bytes, 0);
+      let done = 0;
+      await directory(this.paths, this.files.weights);
+      for (const model of CHARACTER_RELEASE.models) {
+        signal.throwIfAborted();
+        const target = this.characterFile(model);
+        guard(this.paths, target);
+        const present = fs.existsSync(target) && (await assistantHash(target, signal)) === model.sha256;
+        if (!present) {
+          const staged = await downloadAssistantAsset(model, this.files.weights, signal, (bytes, _total, verifying) =>
+            this.setCharacter({
+              state: 'downloading',
+              progress: ((done + bytes) / total) * 100,
+              message: verifying ? 'Checking the download…' : 'Downloading…',
+            }),
+          );
+          signal.throwIfAborted();
+          await directory(this.paths, path.dirname(target));
+          // A damaged leftover is set aside, never deleted.
+          if (fs.existsSync(target)) await fs.promises.rename(target, `${target}.${randomUUID()}.old`);
+          try {
+            await fs.promises.rename(staged, target);
+          } catch (error) {
+            // The models folder can sit on another drive: copy across, then drop the downloaded copy.
+            if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+            await fs.promises.copyFile(staged, target, fs.constants.COPYFILE_EXCL);
+            await fs.promises.unlink(staged);
+          }
+        }
+        done += model.bytes;
+      }
+      this.characterChecked = this.characterFingerprint();
+      this.setCharacter({ state: 'ready', progress: 100, message: READY });
+    })()
+      .catch(error => {
+        this.setCharacter({
+          state: 'error',
+          message: signal.aborted
+            ? 'Download canceled. What’s already downloaded is kept.'
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        });
+        throw error;
+      })
+      .finally(() => {
+        this.characterPending = undefined;
+        this.characterController = undefined;
+      });
+    return this.characterPending;
+  }
+  /** The Character files for a picture: fully checked once, then only when a file changes. */
+  async verifyCharacter(): Promise<CharacterFiles> {
+    if (this.disposed) throw new Error('Latent is closing.');
+    const files: CharacterFiles = {
+      adapter: { filename: CHARACTER_RELEASE.models[0].filename, sha256: CHARACTER_RELEASE.models[0].sha256 },
+      encoder: { filename: CHARACTER_RELEASE.models[1].filename, sha256: CHARACTER_RELEASE.models[1].sha256 },
+    };
+    const before = this.characterFingerprint();
+    if (before && before === this.characterChecked) return files;
+    try {
+      if (!this.characterPresent()) throw new Error('Get the character files first (Style from an image > Character).');
+      for (const model of CHARACTER_RELEASE.models)
+        if ((await assistantHash(this.characterFile(model))) !== model.sha256)
+          throw new Error(`A character file is damaged (${model.filename}). Download it again.`);
+    } catch (error) {
+      this.characterChecked = undefined;
+      if (this.current.character.state !== 'downloading')
+        this.setCharacter({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }
+    this.characterChecked = this.characterFingerprint();
+    if (this.current.character.state !== 'ready') this.setCharacter({ state: 'ready', message: READY });
+    return files;
+  }
+  cancelCharacter() {
+    this.characterController?.abort();
   }
   status(): IPAdapterStatus {
     return structuredClone(this.current);
@@ -655,6 +782,8 @@ export class IPAdapterService {
   async dispose() {
     this.disposed = true;
     this.cancel();
+    this.cancelCharacter();
     await this.pending?.catch(() => undefined);
+    await this.characterPending?.catch(() => undefined);
   }
 }

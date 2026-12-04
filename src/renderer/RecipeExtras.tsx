@@ -79,8 +79,12 @@ export function RecipeExtras({ record }: { record: GenerationRecord }) {
             <figcaption>{record.ipAdapter.source.name}</figcaption>
           </figure>
           <p>
-            {{ style: 'Look', composition: 'Layout', balanced: 'Both' }[record.ipAdapter.settings.mode]} · strength{' '}
-            {Math.round(record.ipAdapter.settings.weight * 100)}%
+            {
+              { character: 'Character', style: 'Look', composition: 'Layout', balanced: 'Both' }[
+                record.ipAdapter.settings.mode
+              ]
+            }{' '}
+            · strength {Math.round(record.ipAdapter.settings.weight * 100)}%
             {(record.ipAdapter.settings.startPercent > 0 || record.ipAdapter.settings.endPercent < 1) &&
               ` · from ${Math.round(record.ipAdapter.settings.startPercent * 100)}% to ${Math.round(record.ipAdapter.settings.endPercent * 100)}%`}
             {record.ipAdapter.settings.framing === 'stretch' && ' · whole picture squashed in'}

@@ -4,6 +4,8 @@ import type { ComfyWorkflow, GenerationDraft } from './types';
 import type { SourceImageAsset } from './source-types';
 import { draftSchema } from './validation';
 import {
+  characterFilesSchema,
+  type CharacterFiles,
   ipAdapterBundleSchema,
   ipAdapterPlanSchema,
   ipAdapterSettingsSchema,
@@ -97,10 +99,13 @@ export function augmentIPAdapterWorkflow(
   reference: { source: SourceImageAsset; sourceFilename: string },
   bundle: ReviewedIPAdapterBundle,
   frozenPlan?: IPAdapterPlan,
+  characterFiles?: CharacterFiles,
 ): IPAdapterWorkflowResult {
   draftSchema.parse(draft);
   const settings = ipAdapterSettingsSchema.parse(input);
   const assets = ipAdapterBundleSchema.parse(bundle);
+  // Character mode swaps in its own two files; the other modes never carry them.
+  const character = settings.mode === 'character' ? characterFilesSchema.parse(characterFiles) : undefined;
   if (
     !['sdxl', 'illustrious'].includes(draft.family) ||
     draft.qwenEdit ||
@@ -136,9 +141,9 @@ export function augmentIPAdapterWorkflow(
   const rectangle = ipAdapterReferenceRectangle(source.normalized.width, source.normalized.height, settings.framing);
   const model = validateBase(base, draft);
   const graph = structuredClone(base);
-  const weightType = ({ balanced: 'linear', style: 'style transfer', composition: 'composition' } as const)[
-    settings.mode
-  ];
+  const weightType = (
+    { balanced: 'linear', character: 'linear', style: 'style transfer', composition: 'composition' } as const
+  )[settings.mode];
   const add = nodeAllocator(graph);
   let adapterNodeId: string | undefined;
   if (settings.weight > 0) {
@@ -153,8 +158,10 @@ export function augmentIPAdapterWorkflow(
             height: 224,
             crop: 'disabled',
           });
-    const adapter = add('IPAdapterModelLoader', { ipadapter_file: assets.models[0].filename });
-    const encoder = add('CLIPVisionLoader', { clip_name: assets.models[1].filename });
+    const adapter = add('IPAdapterModelLoader', {
+      ipadapter_file: character?.adapter.filename ?? assets.models[0].filename,
+    });
+    const encoder = add('CLIPVisionLoader', { clip_name: character?.encoder.filename ?? assets.models[1].filename });
     adapterNodeId = add('IPAdapterAdvanced', {
       model,
       ipadapter: [adapter, 0],
@@ -180,6 +187,7 @@ export function augmentIPAdapterWorkflow(
       height: source.normalized.height,
     },
     assets,
+    ...(character ? { character } : {}),
     preprocessing: {
       version: 'explicit-square-then-upstream-clip224@1',
       sourceRectangle: rectangle,
@@ -208,7 +216,11 @@ export function augmentIPAdapterWorkflow(
   return { workflow: graph, workflowVersion: computed.version, plan: computed };
 }
 
-export function validateIPAdapterCapabilities(objects: Record<string, any>, bundle: ReviewedIPAdapterBundle) {
+export function validateIPAdapterCapabilities(
+  objects: Record<string, any>,
+  bundle: ReviewedIPAdapterBundle,
+  character?: CharacterFiles,
+) {
   const assets = ipAdapterBundleSchema.parse(bundle);
   for (const name of ['IPAdapterModelLoader', 'IPAdapterAdvanced', 'CLIPVisionLoader'])
     if (!objects[name]) throw new Error('The engine hasn’t loaded the style tools. Restart the engine and try again.');
@@ -217,8 +229,8 @@ export function validateIPAdapterCapabilities(objects: Record<string, any>, bund
     return definition?.[0] === 'COMBO' ? definition[1]?.options : definition?.[0];
   };
   for (const [node, key, values] of [
-    ['IPAdapterModelLoader', 'ipadapter_file', [assets.models[0].filename]],
-    ['CLIPVisionLoader', 'clip_name', [assets.models[1].filename]],
+    ['IPAdapterModelLoader', 'ipadapter_file', [character?.adapter.filename ?? assets.models[0].filename]],
+    ['CLIPVisionLoader', 'clip_name', [character?.encoder.filename ?? assets.models[1].filename]],
     ['IPAdapterAdvanced', 'weight_type', ['linear', 'style transfer', 'composition']],
     ['IPAdapterAdvanced', 'combine_embeds', ['concat']],
     ['IPAdapterAdvanced', 'embeds_scaling', ['V only']],

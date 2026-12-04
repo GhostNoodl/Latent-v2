@@ -58,7 +58,7 @@
 }
 .ipadapter-controls .style-modes {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, auto);
   gap: 4px;
 }
 .ipadapter-controls .style-modes button {
@@ -135,4 +135,11 @@
 .ipadapter-provenance a {
   display: block;
   margin-top: 8px;
+}
+.ipadapter-controls .style-character-get {
+  display: grid;
+  gap: 6px;
+}
+.ipadapter-controls .style-character-get p {
+  margin: 0;
 }

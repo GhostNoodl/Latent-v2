@@ -64,6 +64,7 @@ const api: LatentAPI = {
   cancelRuntimeUpdate: () => invoke('cancelRuntimeUpdate'),
   getIPAdapterStatus: () => invoke('getIPAdapterStatus'),
   setupIPAdapter: repair => invoke('setupIPAdapter', repair),
+  setupIPAdapterCharacter: () => invoke('setupIPAdapterCharacter'),
   cancelIPAdapterSetup: () => invoke('cancelIPAdapterSetup'),
   getQwenConversation: () => invoke('getQwenConversation'),
   saveQwenConversation: value => invoke('saveQwenConversation', value),

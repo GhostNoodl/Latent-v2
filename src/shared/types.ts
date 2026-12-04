@@ -473,6 +473,8 @@ export interface LatentAPI {
   getIPAdapterStatus(): Promise<IPAdapterStatus>;
   /** Downloads the style tools if needed, then restarts the engine by itself to load them. */
   setupIPAdapter(repair?: boolean): Promise<void>;
+  /** Downloads the extra files for Character mode (5.1 GB). */
+  setupIPAdapterCharacter(): Promise<void>;
   cancelIPAdapterSetup(): Promise<void>;
   getQwenConversation(): Promise<QwenConversationStore | null>;
   saveQwenConversation(value: QwenConversationStore): Promise<void>;

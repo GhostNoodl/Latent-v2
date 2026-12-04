@@ -16,7 +16,14 @@ export function optionalToolsHandlers(ctx: HandlerContext) {
     cancelFaceDetection: async () => ctx.faceDetailer.cancelDetection(),
     getFaceDetection: async detectionId => ctx.faceDetailer.getDetection(detectionId),
     getIPAdapterStatus: async () => ctx.ipAdapter.status(),
-    cancelIPAdapterSetup: async () => ctx.ipAdapter.cancel(),
+    cancelIPAdapterSetup: async () => {
+      ctx.ipAdapter.cancel();
+      ctx.ipAdapter.cancelCharacter();
+    },
+    setupIPAdapterCharacter: async () => {
+      ctx.assertModelLocationsReady();
+      await ctx.ipAdapter.setupCharacter();
+    },
     getQwenConversation: async () => {
       const saved = ctx.store.getState('qwen.conversation', null);
       return saved ? qwenConversationSchema.parse(saved) : null;

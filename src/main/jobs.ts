@@ -215,7 +215,7 @@ export class JobService {
     private upscaler?: UpscalerService,
     private controlNetService?: ControlNetService,
     private qwenEditAssets?: QwenEditAssetsService,
-    private ipAdapterService?: Pick<IPAdapterService, 'verify' | 'status'>,
+    private ipAdapterService?: Pick<IPAdapterService, 'verify' | 'verifyCharacter' | 'status'>,
     private runtimeBlockedReason?: () => string | undefined,
     private faceDetailerService?: Pick<
       FaceDetailerService,
@@ -745,6 +745,7 @@ export class JobService {
           },
           assets,
           draft.ipAdapter.frozen,
+          draft.ipAdapter.settings.mode === 'character' ? await this.ipAdapterService.verifyCharacter() : undefined,
         );
         draft.ipAdapter.frozen = structuredClone(result.plan);
         context.ipAdapter = result.plan;
@@ -1468,6 +1469,7 @@ export class JobService {
         },
         assets,
         frozen,
+        frozen.settings.mode === 'character' ? await this.ipAdapterService.verifyCharacter() : undefined,
       );
       let expected = result.workflow;
       const hires = context.advancedImage?.hires;
@@ -1615,7 +1617,8 @@ export class JobService {
     if (context.advancedImage?.hires) validateHiresCapabilities(objects, context.advancedImage);
     if (context.controlNet) validateControlNetCapabilities(objects, context.controlNet.plan.asset);
     if (context.faceDetailer) validateFaceRefinementCapabilities(objects);
-    if (context.ipAdapter?.applied) validateIPAdapterCapabilities(objects, context.ipAdapter.assets);
+    if (context.ipAdapter?.applied)
+      validateIPAdapterCapabilities(objects, context.ipAdapter.assets, context.ipAdapter.character);
     context.workflow = bindModelPaths(context.workflow, objects);
     for (const node of Object.values(context.workflow)) {
       if (!objects[node.class_type])

@@ -1168,11 +1168,13 @@ export default function App() {
     ? ipAdapterDisabledReason ||
       (snapshot.ipAdapter.state !== 'ready'
         ? 'Set up Style from an image first, or turn it off.'
-        : !ipAdapterSource || ipAdapterSource.normalized.sha256 !== draft.ipAdapter.settings.sourceSha256
-          ? 'The style picture is gone or was changed. Pick it again.'
-          : ipAdapterSource.normalized.width * ipAdapterSource.normalized.height > 4 * 1024 * 1024
-            ? 'The style picture is too big (over 4 megapixels). Pick a smaller one.'
-            : '')
+        : draft.ipAdapter.settings.mode === 'character' && snapshot.ipAdapter.character.state !== 'ready'
+          ? 'Get the Character files first (Tune > Style from an image), or pick another mode.'
+          : !ipAdapterSource || ipAdapterSource.normalized.sha256 !== draft.ipAdapter.settings.sourceSha256
+            ? 'The style picture is gone or was changed. Pick it again.'
+            : ipAdapterSource.normalized.width * ipAdapterSource.normalized.height > 4 * 1024 * 1024
+              ? 'The style picture is too big (over 4 megapixels). Pick a smaller one.'
+              : '')
     : '';
   const cannotGenerate =
     (draft.faceDetailer ? 'Reuse this face edit from image history, or return to normal generation.' : '') ||
@@ -1203,20 +1205,33 @@ export default function App() {
   /** Right-click > Use as style: the saved picture becomes the style picture for the next one. */
   const canUseAsStyle =
     snapshot.ipAdapter.state === 'ready' && !draft.imageModel && ['sdxl', 'illustrious'].includes(draft.family);
-  const useAsStyle = (record: GenerationRecord) =>
+  const pickAsStyle = (record: GenerationRecord, mode: 'style' | 'character' = 'style') =>
     void run(
       'style-picture',
       async () => {
         const source = await window.latent.keepSource((await window.latent.useOutputAsSource(record.id)).id);
+        const current = draftRef.current.ipAdapter?.settings;
+        // Same mode as before keeps your own strength and timing; a new mode starts fresh.
         changeDraft({
           ipAdapter: {
-            settings: ipAdapterSettingsForSource(source, draftRef.current.family, draftRef.current.ipAdapter?.settings),
+            settings: ipAdapterSettingsForSource(
+              source,
+              draftRef.current.family,
+              current?.mode === mode || (mode === 'style' && current && current.mode !== 'character')
+                ? current
+                : undefined,
+              mode,
+            ),
           },
         });
         setPage('create');
       },
-      'Style picture set. It’s in Tune under Style from an image.',
+      mode === 'character'
+        ? 'Character picture set. It’s in Tune under Style from an image.'
+        : 'Style picture set. It’s in Tune under Style from an image.',
     );
+  const canCopyCharacter = canUseAsStyle && snapshot.ipAdapter.character.state === 'ready';
+  const copyCharacter = (record: GenerationRecord) => pickAsStyle(record, 'character');
   const openInVideo = (record: GenerationRecord) => {
     selectPreview(record.id);
     setPage('video');
@@ -1767,6 +1782,7 @@ export default function App() {
                             return source && window.latent.keepSource(source.id);
                           }}
                           onSetup={repair => window.latent.setupIPAdapter(repair)}
+                          onSetupCharacter={() => window.latent.setupIPAdapterCharacter()}
                           onCancelSetup={() => window.latent.cancelIPAdapterSetup()}
                         />
                       </>
@@ -2735,7 +2751,8 @@ export default function App() {
                     enhanceMax={enhanceMax}
                     onEdit={record => setQwenEditor({ record })}
                     onVideo={openInVideo}
-                    onStyle={canUseAsStyle ? useAsStyle : undefined}
+                    onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
+                    onCharacter={canCopyCharacter ? copyCharacter : undefined}
                     records={createHistory}
                     selectedId={selected?.id}
                     onSelect={selectImage}
@@ -2759,7 +2776,8 @@ export default function App() {
                   enhanceMax={enhanceMax}
                   onEdit={record => setQwenEditor({ record })}
                   onVideo={openInVideo}
-                  onStyle={canUseAsStyle ? useAsStyle : undefined}
+                  onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
+                  onCharacter={canCopyCharacter ? copyCharacter : undefined}
                   library
                   records={snapshot.history}
                   selectedId={selected?.id}
@@ -2967,7 +2985,8 @@ export default function App() {
             enhanceMax,
             onEdit: record => setQwenEditor({ record }),
             onVideo: openInVideo,
-            onStyle: canUseAsStyle ? useAsStyle : undefined,
+            onStyle: canUseAsStyle ? record => pickAsStyle(record) : undefined,
+            onCharacter: canCopyCharacter ? copyCharacter : undefined,
             onTrash: record => trashImages([record]),
           }}
         />
