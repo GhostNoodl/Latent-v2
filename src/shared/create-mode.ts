@@ -9,7 +9,7 @@ export function hiddenAdvancedSettings(draft: GenerationDraft): string[] {
   const used: string[] = [];
   if (draft.imageInput) used.push(draft.imageInput.mode === 'inpaint' ? 'inpainting' : 'a source image');
   if (draft.controlNet) used.push('ControlNet');
-  if (draft.ipAdapter) used.push('an image reference');
+  if (draft.ipAdapter) used.push('a style picture');
   if (draft.sampler !== DEFAULT_DRAFT.sampler || draft.scheduler !== DEFAULT_DRAFT.scheduler)
     used.push(`${draft.sampler} / ${draft.scheduler} sampling`);
   if (draft.modelSampling) used.push('a custom prediction type');

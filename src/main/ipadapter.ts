@@ -4,7 +4,8 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import type { AppPaths } from '../shared/types';
-import { IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import { CHARACTER_RELEASE, IPADAPTER_RELEASE } from '../shared/ipadapter-release';
+import type { CharacterFiles, IPAdapterCharacterStatus } from '../shared/ipadapter-types';
 import {
   ipAdapterBundleSchema,
   type IPAdapterModelValidation,
@@ -40,7 +41,7 @@ function guard(paths: AppPaths, target: string) {
   ) {
     try {
       if (fs.lstatSync(current).isSymbolicLink())
-        throw new Error('IP Adapter storage cannot use symbolic links or junctions.');
+        throw new Error('The style files can’t live behind a shortcut or linked folder.');
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
@@ -67,9 +68,7 @@ async function verifyFile(
     stat.size !== expected.bytes ||
     (await assistantHash(filename, signal)) !== expected.sha256
   )
-    throw new Error(
-      `Reviewed IP Adapter file changed or is incomplete: ${path.basename(filename)}. The original was preserved.`,
-    );
+    throw new Error(`A style file is missing or damaged (${path.basename(filename)}). Use Repair.`);
 }
 
 export function inspectIPAdapterHeader(
@@ -97,9 +96,7 @@ export function inspectIPAdapterHeader(
     tensors.length !== (adapter ? 191 : 521) ||
     Object.entries(shapes).some(([name, shape]) => JSON.stringify(header[name]?.shape) !== JSON.stringify(shape))
   )
-    throw new Error(
-      `The reviewed ${role} file is not the expected ${adapter ? 'SDXL Plus adapter' : 'ViT-H encoder'} architecture.`,
-    );
+    throw new Error('A style file is damaged. Use Repair.');
   if (
     tensors.some(
       ([, tensor]) =>
@@ -108,7 +105,7 @@ export function inspectIPAdapterHeader(
         typeof tensor.dtype !== 'string',
     )
   )
-    throw new Error('The reviewed IP Adapter tensor metadata is invalid.');
+    throw new Error('A style file is damaged. Use Repair.');
   const dtypes = [...new Set(tensors.map(([, tensor]) => tensor.dtype as string))].sort();
   const parameters = tensors
     .reduce(
@@ -120,7 +117,7 @@ export function inspectIPAdapterHeader(
     JSON.stringify(dtypes) !== JSON.stringify(adapter ? ['F16'] : ['F32', 'I64']) ||
     parameters !== (adapter ? '423748864' : '632077057')
   )
-    throw new Error('The reviewed IP Adapter tensor counts or data types differ.');
+    throw new Error('A style file is damaged. Use Repair.');
   return {
     format: 'safetensors',
     architecture: adapter ? 'ipadapter-plus-sdxl-vit-h' : 'clip-vision-vit-h-14',
@@ -138,7 +135,7 @@ export async function inspectIPAdapterFile(filename: string, role: 'adapter' | '
     await file.read(initial, 0, 8, 0);
     const headerBytes = Number(initial.readBigUInt64LE());
     if (!Number.isSafeInteger(headerBytes) || headerBytes < 1 || headerBytes > 1024 * 1024)
-      throw new Error('Unbounded IP Adapter tensor header.');
+      throw new Error('A style file is damaged. Use Repair.');
     const bytes = Buffer.alloc(headerBytes);
     await file.read(bytes, 0, headerBytes, 8);
     return inspectIPAdapterHeader(JSON.parse(bytes.toString()), headerBytes, role);
@@ -173,11 +170,11 @@ export async function probeIPAdapterDependencies(
     };
     const abort = () => {
       child.kill();
-      finish(new Error('IP Adapter dependency check canceled.'));
+      finish(new Error('Setup canceled.'));
     };
     const timer = setTimeout(() => {
       child.kill();
-      finish(new Error('The private dependency check timed out.'));
+      finish(new Error('The engine took too long to answer. Try again.'));
     }, 15000);
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
@@ -185,31 +182,26 @@ export async function probeIPAdapterDependencies(
       text += chunk.toString();
       if (text.length > 8192) {
         child.kill();
-        finish(new Error('Unexpected dependency metadata size.'));
+        finish(new Error('The engine gave an odd answer. Try again.'));
       }
     });
     child.once('error', error => finish(error));
     child.once('close', code => {
       if (code !== 0)
-        finish(
-          new Error(
-            'The private runtime is missing an IP Adapter dependency. Reinstall the reviewed engine bundle; no packages were changed.',
-          ),
-        );
+        finish(new Error('The engine is missing something the style tools need. Repair the engine in Settings.'));
       else {
         try {
           finish(undefined, JSON.parse(text));
         } catch {
-          finish(new Error('Invalid private dependency metadata.'));
+          finish(new Error('The engine gave an odd answer. Try again.'));
         }
       }
     });
   });
-  for (const [name, version] of Object.entries(IPADAPTER_RELEASE.runtimeTarget.dependencies))
-    if (checked[name] !== version)
-      throw new Error(
-        `The reviewed IP Adapter route requires ${name} ${version}; the installed version is ${checked[name] ?? 'missing'}. No packages were changed.`,
-      );
+  // Any engine Latent ships has these; the versions are only written down, not pinned.
+  for (const name of Object.keys(IPADAPTER_RELEASE.runtimeTarget.dependencies))
+    if (typeof checked[name] !== 'string' || !checked[name])
+      throw new Error(`The engine is missing ${name}, which the style tools need. Repair the engine in Settings.`);
   return checked as ReviewedIPAdapterBundle['dependencies'];
 }
 
@@ -224,7 +216,7 @@ export async function publishIPAdapterModel(
 ) {
   const stopped = () => {
     signal?.throwIfAborted();
-    if (!isStopped()) throw new Error('Stop the managed image engine before activating IP Adapter files.');
+    if (!isStopped()) throw new Error('The engine has to be stopped to finish setting up the style tools.');
   };
   stopped();
   guard(paths, staging);
@@ -260,12 +252,17 @@ export async function publishIPAdapterModel(
   await fs.promises.unlink(staging);
 }
 
+const READY = 'Ready to use.';
 export class IPAdapterService {
   private files;
   private current: IPAdapterStatus;
   private pending?: Promise<ReviewedIPAdapterBundle>;
   private controller?: AbortController;
   private disposed = false;
+  private verified?: { key: string; bundle: ReviewedIPAdapterBundle };
+  private characterPending?: Promise<void>;
+  private characterController?: AbortController;
+  private characterChecked?: string;
   constructor(
     private paths: AppPaths,
     private changed: () => void,
@@ -278,12 +275,135 @@ export class IPAdapterService {
     this.current = {
       state: active ? 'ready' : staged ? 'staged' : 'not-installed',
       message: active
-        ? 'Image reference tools are ready. Results vary with the checkpoint and reference image.'
+        ? READY
         : staged
-          ? 'Reference files staged. Stop the image engine to activate this reviewed package.'
-          : 'Optional image reference: 3.38 GB of reviewed adapter and vision weights, plus a small custom-node package.',
+          ? 'Downloaded. Press Finish setup.'
+          : 'Not set up yet. It’s a one-time 3.4 GB download.',
       bundle: active ?? staged,
+      character: this.characterPresent()
+        ? { state: 'ready', message: READY }
+        : { state: 'not-installed', message: 'Not set up yet. It’s a one-time 5.1 GB download.' },
     };
+  }
+  private characterFile(model: (typeof CHARACTER_RELEASE.models)[number]) {
+    return path.join(this.paths.models, model.directory, model.filename);
+  }
+  /** Quick look: both Character files are in place at their full size. */
+  private characterPresent() {
+    try {
+      return CHARACTER_RELEASE.models.every(model => {
+        const filename = this.characterFile(model);
+        guard(this.paths, filename);
+        const stat = fs.lstatSync(filename);
+        return stat.isFile() && !stat.isSymbolicLink() && stat.size === model.bytes;
+      });
+    } catch {
+      return false;
+    }
+  }
+  private characterFingerprint() {
+    try {
+      return CHARACTER_RELEASE.models
+        .map(model => {
+          const stat = fs.statSync(this.characterFile(model), { bigint: true });
+          return `${stat.size}|${stat.mtimeNs}|${stat.ino}`;
+        })
+        .join('\n');
+    } catch {
+      return undefined;
+    }
+  }
+  private setCharacter(character: IPAdapterCharacterStatus) {
+    this.update({ character });
+  }
+  /** Downloads the two Character files and puts them where the engine looks. No engine restart needed. */
+  async setupCharacter(): Promise<void> {
+    if (this.disposed) throw new Error('Latent is closing.');
+    if (this.characterPending) throw new Error('The character files are still downloading.');
+    if (this.current.state !== 'ready') throw new Error('Set up Style from an image first.');
+    const controller = new AbortController();
+    this.characterController = controller;
+    const signal = controller.signal;
+    this.characterChecked = undefined;
+    this.setCharacter({ state: 'downloading', progress: 0, message: 'Downloading…' });
+    this.characterPending = (async () => {
+      const total = CHARACTER_RELEASE.models.reduce((sum, model) => sum + model.bytes, 0);
+      let done = 0;
+      await directory(this.paths, this.files.weights);
+      for (const model of CHARACTER_RELEASE.models) {
+        signal.throwIfAborted();
+        const target = this.characterFile(model);
+        guard(this.paths, target);
+        const present = fs.existsSync(target) && (await assistantHash(target, signal)) === model.sha256;
+        if (!present) {
+          const staged = await downloadAssistantAsset(model, this.files.weights, signal, (bytes, _total, verifying) =>
+            this.setCharacter({
+              state: 'downloading',
+              progress: ((done + bytes) / total) * 100,
+              message: verifying ? 'Checking the download…' : 'Downloading…',
+            }),
+          );
+          signal.throwIfAborted();
+          await directory(this.paths, path.dirname(target));
+          // A damaged leftover is set aside, never deleted.
+          if (fs.existsSync(target)) await fs.promises.rename(target, `${target}.${randomUUID()}.old`);
+          try {
+            await fs.promises.rename(staged, target);
+          } catch (error) {
+            // The models folder can sit on another drive: copy across, then drop the downloaded copy.
+            if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
+            await fs.promises.copyFile(staged, target, fs.constants.COPYFILE_EXCL);
+            await fs.promises.unlink(staged);
+          }
+        }
+        done += model.bytes;
+      }
+      this.characterChecked = this.characterFingerprint();
+      this.setCharacter({ state: 'ready', progress: 100, message: READY });
+    })()
+      .catch(error => {
+        this.setCharacter({
+          state: 'error',
+          message: signal.aborted
+            ? 'Download canceled. What’s already downloaded is kept.'
+            : error instanceof Error
+              ? error.message
+              : String(error),
+        });
+        throw error;
+      })
+      .finally(() => {
+        this.characterPending = undefined;
+        this.characterController = undefined;
+      });
+    return this.characterPending;
+  }
+  /** The Character files for a picture: fully checked once, then only when a file changes. */
+  async verifyCharacter(): Promise<CharacterFiles> {
+    if (this.disposed) throw new Error('Latent is closing.');
+    const files: CharacterFiles = {
+      adapter: { filename: CHARACTER_RELEASE.models[0].filename, sha256: CHARACTER_RELEASE.models[0].sha256 },
+      encoder: { filename: CHARACTER_RELEASE.models[1].filename, sha256: CHARACTER_RELEASE.models[1].sha256 },
+    };
+    const before = this.characterFingerprint();
+    if (before && before === this.characterChecked) return files;
+    try {
+      if (!this.characterPresent()) throw new Error('Get the character files first (Style from an image > Character).');
+      for (const model of CHARACTER_RELEASE.models)
+        if ((await assistantHash(this.characterFile(model))) !== model.sha256)
+          throw new Error(`A character file is damaged (${model.filename}). Download it again.`);
+    } catch (error) {
+      this.characterChecked = undefined;
+      if (this.current.character.state !== 'downloading')
+        this.setCharacter({ state: 'error', message: error instanceof Error ? error.message : String(error) });
+      throw error;
+    }
+    this.characterChecked = this.characterFingerprint();
+    if (this.current.character.state !== 'ready') this.setCharacter({ state: 'ready', message: READY });
+    return files;
+  }
+  cancelCharacter() {
+    this.characterController?.abort();
   }
   status(): IPAdapterStatus {
     return structuredClone(this.current);
@@ -337,7 +457,7 @@ export class IPAdapterService {
   private async marker(filename: string, bundle: ReviewedIPAdapterBundle) {
     guard(this.paths, filename);
     if (fs.existsSync(filename) && !this.receipt(filename))
-      throw new Error('Existing IP Adapter metadata is invalid and was preserved.');
+      throw new Error('The style tools’ setup record is damaged. Use Repair.');
     await directory(this.paths, path.dirname(filename));
     const pending = `${filename}.${randomUUID()}.pending`;
     await fs.promises.writeFile(pending, JSON.stringify(bundle, null, 2), { flag: 'wx' });
@@ -357,7 +477,7 @@ export class IPAdapterService {
     if (live) {
       const allowed = new Set([...IPADAPTER_RELEASE.codeFiles.map(file => file.filename), '__pycache__']);
       for (const name of await fs.promises.readdir(directoryName)) {
-        if (!allowed.has(name)) throw new Error('The installed IP Adapter package contains an unreviewed extra file.');
+        if (!allowed.has(name)) throw new Error('There’s an unexpected file in the style tools folder. Use Repair.');
         guard(this.paths, path.join(directoryName, name));
       }
     }
@@ -405,21 +525,15 @@ export class IPAdapterService {
     const filename = path.join(this.paths.runtime, 'installed.json');
     guard(this.paths, filename);
     const stat = await fs.promises.lstat(filename);
-    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024)
-      throw new Error('The private runtime baseline marker is invalid.');
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 64 * 1024) throw new Error('Set up the engine first.');
+    // Works on every engine Latent ships; the engine itself is asked for the style tools before each picture.
     const baseline = JSON.parse(await fs.promises.readFile(filename, 'utf8'));
-    if (
-      baseline.comfyCommit !== IPADAPTER_RELEASE.runtimeTarget.comfyCommit ||
-      baseline.comfyVersion !== IPADAPTER_RELEASE.runtimeTarget.comfyVersion
-    )
-      throw new Error(
-        'IP Adapter requires the reviewed ComfyUI baseline. Use compatible-set updates to review another engine version.',
-      );
+    if (typeof baseline?.comfyVersion !== 'string') throw new Error('Set up the engine first.');
   }
   private async prepareRepair(signal: AbortSignal) {
     const stopped = () => {
       signal.throwIfAborted();
-      if (!this.isEngineStopped()) throw new Error('Stop the image engine before repairing reference tools.');
+      if (!this.isEngineStopped()) throw new Error('The engine has to be stopped to repair the style tools.');
     };
     stopped();
     const changed: string[] = [];
@@ -428,7 +542,7 @@ export class IPAdapterService {
       if (!fs.existsSync(filename)) return;
       const stat = await fs.promises.lstat(filename);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1)
-        throw new Error('Reference-tool repair requires independent regular files. Existing files were preserved.');
+        throw new Error('Repair can’t replace linked files. Nothing was changed.');
       if (!asset || stat.size !== asset.bytes || (await assistantHash(filename, signal)) !== asset.sha256)
         changed.push(filename);
     };
@@ -461,7 +575,7 @@ export class IPAdapterService {
       guard(this.paths, move.to);
       await fs.promises.rename(move.from, move.to);
     }
-    this.update({ bundle: undefined, message: 'Changed reference files preserved. Staging reviewed replacements…' });
+    this.update({ bundle: undefined, message: 'Setting broken files aside…' });
   }
   stage(repair = false): Promise<ReviewedIPAdapterBundle> {
     return this.operation('staging', async signal => {
@@ -489,9 +603,7 @@ export class IPAdapterService {
               await verifyFile(this.paths, live, asset, signal);
               const free = await fs.promises.statfs(folder);
               if (free.bavail * free.bsize < asset.bytes + 256 * 1024 * 1024)
-                throw new Error(
-                  'Free space before staging the retained reference model. The installed file is preserved.',
-                );
+                throw new Error('Not enough free disk space to repair the style tools. Nothing was changed.');
               signal.throwIfAborted();
               await fs.promises.copyFile(live, staged, fs.constants.COPYFILE_EXCL);
             }
@@ -499,7 +611,7 @@ export class IPAdapterService {
           await downloadAssistantAsset(asset, folder, signal, (bytes, _total, verifying) =>
             this.update({
               progress: ((completed + bytes) / total) * 100,
-              message: `${verifying ? 'Verifying' : 'Staging'} ${asset.filename}`,
+              message: verifying ? 'Checking the download…' : 'Downloading…',
             }),
           );
           completed += asset.bytes;
@@ -511,7 +623,7 @@ export class IPAdapterService {
         state: 'staged',
         progress: 100,
         bundle,
-        message: 'Reviewed reference files are staged. Stop the managed engine before activation.',
+        message: 'Downloaded. Finishing setup…',
       });
       return bundle;
     });
@@ -521,12 +633,12 @@ export class IPAdapterService {
       const stopped = () => {
         signal.throwIfAborted();
         if (!this.isEngineStopped())
-          throw new Error('Stop the managed image engine before activating the reviewed IP Adapter package.');
+          throw new Error('The engine has to be stopped to finish setting up the style tools.');
       };
       stopped();
       if (this.receipt(this.files.marker)) {
         const bundle = await this.inspect('active', signal);
-        this.update({ state: 'ready', bundle, message: 'Reviewed reference files are installed.' });
+        this.update({ state: 'ready', bundle, message: READY });
         return bundle;
       }
       // No fetch or package installation occurs in the activation phase.
@@ -573,7 +685,7 @@ export class IPAdapterService {
         stopped();
         guard(this.paths, this.files.liveCode);
         if (fs.existsSync(this.files.liveCode))
-          throw new Error('The IP Adapter package destination already exists and was preserved.');
+          throw new Error('There’s already a style tools folder in the way. Use Repair.');
         await fs.promises.rename(pending, this.files.liveCode);
       }
       stopped();
@@ -583,7 +695,7 @@ export class IPAdapterService {
         state: 'ready',
         progress: 100,
         bundle,
-        message: 'Reviewed reference files activated. Start the engine to load its IP Adapter nodes.',
+        message: READY,
       });
       return bundle;
     });
@@ -592,23 +704,23 @@ export class IPAdapterService {
     state: 'staging' | 'activating',
     task: (signal: AbortSignal) => Promise<ReviewedIPAdapterBundle>,
   ): Promise<ReviewedIPAdapterBundle> {
-    if (this.disposed) return Promise.reject(new Error('The IP Adapter service was disposed.'));
-    if (this.pending) return Promise.reject(new Error('Wait for the current IP Adapter operation to finish.'));
+    if (this.disposed) return Promise.reject(new Error('Latent is closing.'));
+    if (this.pending) return Promise.reject(new Error('The style tools are still setting up.'));
     if (state === 'activating' && !this.isEngineStopped())
-      return Promise.reject(new Error('Stop the managed image engine before activating IP Adapter.'));
+      return Promise.reject(new Error('The engine has to be stopped to finish setting up the style tools.'));
     const controller = new AbortController();
     this.controller = controller;
     this.update({
       state,
       progress: 0,
-      message: state === 'staging' ? 'Staging reviewed IP Adapter files…' : 'Activating reviewed IP Adapter files…',
+      message: state === 'staging' ? 'Downloading…' : 'Finishing setup…',
     });
     this.pending = withReviewedAssetLock(this.paths, 'ipadapter-plus-sdxl-vit-h', controller.signal, task)
       .catch(error => {
         this.update({
           state: 'error',
           message: controller.signal.aborted
-            ? 'IP Adapter setup canceled. Verified files and resumable partials were retained.'
+            ? 'Setup canceled. What’s already downloaded is kept.'
             : error instanceof Error
               ? error.message
               : String(error),
@@ -621,13 +733,41 @@ export class IPAdapterService {
       });
     return this.pending;
   }
+  /** Size, time and identity of every installed file: cheap to read, and any swap or edit changes it. */
+  private fingerprint() {
+    const files = [
+      this.files.marker,
+      this.paths.python,
+      path.join(this.paths.runtime, 'installed.json'),
+      ...IPADAPTER_RELEASE.codeFiles.map(file => path.join(this.files.liveCode, file.filename)),
+      ...IPADAPTER_RELEASE.supportFiles.map(file => path.join(this.files.licenses, file.filename)),
+      ...IPADAPTER_RELEASE.models.map(model => path.join(this.paths.models, model.directory, model.filename)),
+    ];
+    try {
+      return files
+        .map(filename => {
+          const stat = fs.statSync(filename, { bigint: true });
+          return `${filename}|${stat.size}|${stat.mtimeNs}|${stat.ino}`;
+        })
+        .join('\n');
+    } catch {
+      return undefined;
+    }
+  }
+  /** Full check of the 3.4 GB of files the first time; after that only when a file has changed. */
   async verify(): Promise<ReviewedIPAdapterBundle> {
-    if (this.disposed) throw new Error('The IP Adapter service was disposed.');
+    if (this.disposed) throw new Error('Latent is closing.');
+    const before = this.fingerprint();
+    if (before && this.verified?.key === before && this.current.state === 'ready')
+      return structuredClone(this.verified.bundle);
     try {
       const bundle = await this.inspect('active');
-      this.update({ state: 'ready', bundle, message: 'Reviewed IP Adapter model and code files verified.' });
+      const after = this.fingerprint();
+      this.verified = after && after === before ? { key: after, bundle: structuredClone(bundle) } : undefined;
+      this.update({ state: 'ready', bundle, message: READY });
       return bundle;
     } catch (error) {
+      this.verified = undefined;
       this.update({
         state: 'error',
         bundle: undefined,
@@ -642,6 +782,8 @@ export class IPAdapterService {
   async dispose() {
     this.disposed = true;
     this.cancel();
+    this.cancelCharacter();
     await this.pending?.catch(() => undefined);
+    await this.characterPending?.catch(() => undefined);
   }
 }

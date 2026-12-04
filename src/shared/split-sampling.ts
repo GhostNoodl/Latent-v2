@@ -10,7 +10,7 @@ const BLOCKING: Array<[keyof GenerationDraft, string]> = [
   ['upscale', 'resizing'],
   ['enhance', 'Enhance'],
   ['controlNet', 'ControlNet'],
-  ['ipAdapter', 'a reference image'],
+  ['ipAdapter', 'a style picture'],
   ['regionalPrompts', 'regions'],
   ['faceDetailer', 'face fixing'],
   ['autoFace', 'face fixing'],

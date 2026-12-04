@@ -88,7 +88,11 @@ import {
   type RegionLoraAsset,
 } from '../shared/regional-prompt-workflow';
 import { ipAdapterPlanSchema } from '../shared/ipadapter-types';
-import { augmentIPAdapterWorkflow, validateIPAdapterCapabilities } from '../shared/ipadapter-workflow';
+import {
+  augmentIPAdapterWorkflow,
+  STYLE_IMAGE_BLOCKERS,
+  validateIPAdapterCapabilities,
+} from '../shared/ipadapter-workflow';
 import type { IPAdapterService } from './ipadapter';
 import { generationPhase } from '../shared/generation-phase';
 import type { FaceDetailerService } from './face-detailer';
@@ -211,7 +215,7 @@ export class JobService {
     private upscaler?: UpscalerService,
     private controlNetService?: ControlNetService,
     private qwenEditAssets?: QwenEditAssetsService,
-    private ipAdapterService?: Pick<IPAdapterService, 'verify' | 'status'>,
+    private ipAdapterService?: Pick<IPAdapterService, 'verify' | 'verifyCharacter' | 'status'>,
     private runtimeBlockedReason?: () => string | undefined,
     private faceDetailerService?: Pick<
       FaceDetailerService,
@@ -498,7 +502,7 @@ export class JobService {
       ? { ...parsed, loras: parsed.loras.filter(lora => !lora.off) }
       : parsed;
     if (this.ipAdapterService?.status().state === 'activating')
-      throw new Error('Wait for the reference tool to finish setting up, then try again.');
+      throw new Error('Wait for the style tools to finish setting up, then try again.');
     if (draft.autoFace && (draft.faceDetailer || draft.autoFaceParentRecordId || draft.qwenEdit || draft.upscale))
       throw new Error('Automatic face fix only works on new pictures, not on resizes or another face fix.');
     if (draft.autoFace && !['ready', 'detecting'].includes(this.faceDetailerService?.status().state ?? ''))
@@ -533,14 +537,10 @@ export class JobService {
       (draft.qwenEdit ||
         draft.imageInput ||
         draft.controlNet ||
-        draft.hiresFix ||
         draft.upscale ||
-        draft.regionalPrompts?.settings.enabled ||
-        draft.batchSize !== 1)
+        draft.regionalPrompts?.settings.enabled)
     )
-      throw new Error(
-        'IP Adapter requires one baseline SDXL or Illustrious text-to-image pass without other image workflows.',
-      );
+      throw new Error(STYLE_IMAGE_BLOCKERS);
     if (draft.qwenEdit) {
       if (
         draft.imageInput ||
@@ -732,7 +732,7 @@ export class JobService {
         context.workflowVersion = result.workflowVersion;
       }
       if (draft.ipAdapter) {
-        if (!this.ipAdapterService) throw new Error('The reference tool isn’t ready. Restart Latent and try again.');
+        if (!this.ipAdapterService) throw new Error('The style tools aren’t ready. Restart Latent and try again.');
         const source = await this.sources.resolve(draft.ipAdapter.settings.sourceId);
         const assets = await this.ipAdapterService.verify();
         const result = augmentIPAdapterWorkflow(
@@ -745,6 +745,7 @@ export class JobService {
           },
           assets,
           draft.ipAdapter.frozen,
+          draft.ipAdapter.settings.mode === 'character' ? await this.ipAdapterService.verifyCharacter() : undefined,
         );
         draft.ipAdapter.frozen = structuredClone(result.plan);
         context.ipAdapter = result.plan;
@@ -1010,7 +1011,7 @@ export class JobService {
   private async prepareQwenEdit(input: QwenEditJobRequest): Promise<GenerationJob> {
     if (this.disposed) throw new Error('The generation queue is stopped.');
     if (this.ipAdapterService?.status().state === 'activating')
-      throw new Error('Wait for the reference tool to finish setting up, then try again.');
+      throw new Error('Wait for the style tools to finish setting up, then try again.');
     const request = qwenEditJobRequestSchema.parse(input);
     if (!this.qwenEditAssets) throw new Error('Qwen Edit isn’t ready. Restart Latent and try again.');
     if (request.operation !== 'create' && (!request.sourceId || !request.sourceSha256))
@@ -1448,10 +1449,10 @@ export class JobService {
     }
     if (context.ipAdapter) {
       const frozen = this.frozenIPAdapterPlan(job, context);
-      if (!this.ipAdapterService) throw new Error('The reference tool isn’t ready. Restart Latent and try again.');
+      if (!this.ipAdapterService) throw new Error('The style tools aren’t ready. Restart Latent and try again.');
       const source = await this.sources.resolve(frozen.source.id);
       if (JSON.stringify(source.source) !== JSON.stringify(context.ipAdapterSource))
-        throw new Error('The reference picture changed after it was queued. Pick it again.');
+        throw new Error('The style picture changed after it was queued. Pick it again.');
       verifiedImage('LoadImage', source.normalizedPath);
       const assets = await this.ipAdapterService.verify();
       const prepared = await prepareDynamicPromptDraft(job.draft, job.actualSeed);
@@ -1468,14 +1469,25 @@ export class JobService {
         },
         assets,
         frozen,
+        frozen.settings.mode === 'character' ? await this.ipAdapterService.verifyCharacter() : undefined,
       );
+      let expected = result.workflow;
+      const hires = context.advancedImage?.hires;
+      if (hires && job.draft.hiresFix)
+        expected = augmentHiresWorkflow(
+          expected,
+          job.draft,
+          job.draft.hiresFix,
+          String(hires.seed),
+          job.draft.hiresFix.method === 'latent'
+            ? (context.advancedImage!.workflowVersion as Parameters<typeof augmentHiresWorkflow>[4])
+            : undefined,
+        ).workflow;
       if (
-        JSON.stringify(result.workflow) !== JSON.stringify(context.workflow) ||
+        JSON.stringify(expected) !== JSON.stringify(context.workflow) ||
         resolvePrompt(resolvedDraft, models) !== context.resolvedPrompt
       )
-        throw new Error(
-          'The saved IP Adapter graph differs from its frozen recipe. Restore the original recipe before retrying.',
-        );
+        throw new Error('The style picture or its settings changed after this was queued. Try again.');
     }
     if (context.regionalPrompts) {
       const frozen = regionalPromptPlanSchema.parse(context.regionalPrompts);
@@ -1605,7 +1617,8 @@ export class JobService {
     if (context.advancedImage?.hires) validateHiresCapabilities(objects, context.advancedImage);
     if (context.controlNet) validateControlNetCapabilities(objects, context.controlNet.plan.asset);
     if (context.faceDetailer) validateFaceRefinementCapabilities(objects);
-    if (context.ipAdapter?.applied) validateIPAdapterCapabilities(objects, context.ipAdapter.assets);
+    if (context.ipAdapter?.applied)
+      validateIPAdapterCapabilities(objects, context.ipAdapter.assets, context.ipAdapter.character);
     context.workflow = bindModelPaths(context.workflow, objects);
     for (const node of Object.values(context.workflow)) {
       if (!objects[node.class_type])
@@ -2257,25 +2270,25 @@ export class JobService {
   private frozenIPAdapterPlan(job: Pick<GenerationJob, 'id' | 'draft'>, context: ExecutionContext) {
     const plan = ipAdapterPlanSchema.parse(context.ipAdapter);
     const source = context.ipAdapterSource;
+    const hires = Boolean(context.advancedImage?.hires || job.draft.hiresFix);
     if (
       !job.draft.ipAdapter?.frozen ||
       JSON.stringify(plan) !== JSON.stringify(job.draft.ipAdapter.frozen) ||
       JSON.stringify(plan.settings) !== JSON.stringify(job.draft.ipAdapter.settings) ||
       !context.checkpoint ||
-      context.workflowVersion !== plan.version ||
+      // Hires fix is the one extra that may sit on top; it then owns the recipe's name and file names.
+      (hires ? !context.advancedImage?.hires || !job.draft.hiresFix : context.workflowVersion !== plan.version) ||
       context.imageInput ||
-      context.advancedImage ||
+      (context.advancedImage && !hires) ||
       context.controlNet ||
       context.qwenEdit ||
       context.cropInpaint ||
       context.regionalPrompts ||
       job.draft.imageInput ||
-      job.draft.hiresFix ||
       job.draft.upscale ||
       job.draft.controlNet ||
       job.draft.qwenEdit ||
       job.draft.regionalPrompts?.settings.enabled ||
-      job.draft.batchSize !== 1 ||
       !source ||
       source.id !== plan.source.id ||
       source.normalized.sha256 !== plan.source.sha256 ||
@@ -2283,9 +2296,10 @@ export class JobService {
       source.normalized.height !== plan.source.height ||
       source.name !== plan.source.name ||
       context.workflow['7']?.class_type !== 'SaveImage' ||
-      context.workflow['7'].inputs.filename_prefix !== `Latent_${job.id}`
+      context.workflow['7'].inputs.filename_prefix !==
+        (hires ? `Latent_${job.id}_base_%batch_num%` : `Latent_${job.id}`)
     )
-      throw new Error('The saved IP Adapter reference recipe is missing or inconsistent. Restore the original recipe.');
+      throw new Error('The style picture settings saved with this job don’t add up. Pick the style picture again.');
     return plan;
   }
   private frozenFaceRecipe(

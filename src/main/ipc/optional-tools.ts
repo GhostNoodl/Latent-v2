@@ -4,7 +4,6 @@ import { IMAGE_MODELS_SET_ID, latestReviewedRuntimeSet, reviewedRuntimeSet } fro
 import { isQwen21Profile, qwenEditProfileSchema } from '../../shared/qwen-edit-types';
 import { z } from 'zod';
 import { shell } from 'electron';
-import { activateIPAdapterWhenIdle } from '../ipadapter-lifecycle';
 import { qwenConversationSchema } from '../../shared/qwen-conversation';
 import type { HandlerContext, StudioMethods } from '../main';
 
@@ -17,33 +16,14 @@ export function optionalToolsHandlers(ctx: HandlerContext) {
     cancelFaceDetection: async () => ctx.faceDetailer.cancelDetection(),
     getFaceDetection: async detectionId => ctx.faceDetailer.getDetection(detectionId),
     getIPAdapterStatus: async () => ctx.ipAdapter.status(),
-    stageIPAdapter: async repair => {
-      const requested = z.boolean().optional().parse(repair) ?? false;
-      if (!requested) {
-        await ctx.ipAdapter.stage();
-        return;
-      }
-      await ctx.models.library.withExclusive('repairing reference tools', async () => {
-        ctx.assertModelLocationsReady();
-        if (
-          ctx.backend.status().state !== 'stopped' ||
-          ctx.jobs.jobs().some(job => ['queued', 'running'].includes(job.status))
-        )
-          throw new Error('Stop the image engine and finish or cancel its queue before repairing reference tools.');
-        await ctx.ipAdapter.stage(true);
-      });
+    cancelIPAdapterSetup: async () => {
+      ctx.ipAdapter.cancel();
+      ctx.ipAdapter.cancelCharacter();
     },
-    activateIPAdapter: async () => {
-      await activateIPAdapterWhenIdle(
-        ctx.models.library,
-        ctx.backend,
-        ctx.jobs,
-        ctx.ipAdapter,
-        ctx.assertModelLocationsReady,
-      );
-      ctx.broadcast();
+    setupIPAdapterCharacter: async () => {
+      ctx.assertModelLocationsReady();
+      await ctx.ipAdapter.setupCharacter();
     },
-    cancelIPAdapterSetup: async () => ctx.ipAdapter.cancel(),
     getQwenConversation: async () => {
       const saved = ctx.store.getState('qwen.conversation', null);
       return saved ? qwenConversationSchema.parse(saved) : null;

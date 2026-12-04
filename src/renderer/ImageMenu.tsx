@@ -9,12 +9,14 @@ import {
   Hash,
   Image,
   Layers,
+  Paintbrush,
   PenLine,
   RotateCcw,
   SlidersHorizontal,
   Shuffle,
   Trash2,
   Type,
+  UserRound,
   Wand2,
 } from 'lucide-react';
 import { enhancementActionLabel } from '../shared/enhancement';
@@ -31,6 +33,10 @@ export interface ImageMenuActions {
   enhanceMax?: number;
   onEdit?(record: GenerationRecord): void;
   onVideo?(record: GenerationRecord): void;
+  /** Borrow this picture's look for the next one (Style from an image). */
+  onStyle?(record: GenerationRecord): void;
+  /** Carry this picture's character into the next one. */
+  onCharacter?(record: GenerationRecord): void;
   onView?(record: GenerationRecord): void;
   onDetails?(record: GenerationRecord): void;
   onCollections?(record: GenerationRecord): void;
@@ -104,6 +110,18 @@ export function ImageMenu({
             label: 'Make a video from it',
             icon: <Clapperboard size={15} />,
             onSelect: () => actions.onVideo!(record),
+          },
+          actions.onStyle && {
+            label: 'Use as style',
+            icon: <Paintbrush size={15} />,
+            title: 'Borrow this picture’s look for your next one.',
+            onSelect: () => actions.onStyle!(record),
+          },
+          actions.onCharacter && {
+            label: 'Copy this character',
+            icon: <UserRound size={15} />,
+            title: 'Put the character from this picture into your next one.',
+            onSelect: () => actions.onCharacter!(record),
           },
         ],
         [

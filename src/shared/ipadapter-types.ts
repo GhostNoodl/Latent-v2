@@ -7,14 +7,14 @@ export const ipAdapterSettingsSchema = z
   .object({
     sourceId: z.string().regex(/^src_[a-f0-9-]{36}$/),
     sourceSha256: hash,
-    mode: z.enum(['balanced', 'style', 'composition']),
+    mode: z.enum(['balanced', 'style', 'composition', 'character']),
     framing: z.enum(['center-crop', 'stretch']),
     weight: z.number().finite().min(0).max(1.5),
     startPercent: z.number().finite().min(0).max(1),
     endPercent: z.number().finite().min(0).max(1),
   })
   .strict()
-  .refine(settings => settings.startPercent < settings.endPercent, 'Reference influence must start before it ends.');
+  .refine(settings => settings.startPercent < settings.endPercent, 'The style has to start before it ends.');
 export type IPAdapterSettings = z.infer<typeof ipAdapterSettingsSchema>;
 const file = z
   .object({
@@ -76,7 +76,7 @@ export const ipAdapterBundleSchema = z
   .strict()
   .superRefine((bundle, ctx) => {
     const fail = () =>
-      ctx.addIssue({ code: 'custom', message: 'IP Adapter metadata differs from the reviewed pinned bundle.' });
+      ctx.addIssue({ code: 'custom', message: 'The style files don’t match the ones Latent expects.' });
     const sameFile = (
       actual: z.infer<typeof file>,
       expected: { filename: string; bytes: number; sha256: string; url: string },
@@ -105,16 +105,29 @@ export const ipAdapterBundleSchema = z
     bundle.provenance.supportFiles.forEach((actual, index) => {
       if (!sameFile(actual, IPADAPTER_RELEASE.supportFiles[index])) fail();
     });
-    for (const [name, version] of Object.entries(IPADAPTER_RELEASE.runtimeTarget.dependencies))
-      if (bundle.dependencies[name as keyof typeof bundle.dependencies] !== version) fail();
   });
 export type ReviewedIPAdapterBundle = z.infer<typeof ipAdapterBundleSchema>;
 export type IPAdapterModelValidation = z.infer<typeof validation>;
+/** The two extra files Character mode uses, as they were when the picture was made. */
+export const characterFilesSchema = z
+  .object({
+    adapter: z.object({ filename: z.string().min(1).max(160), sha256: hash }).strict(),
+    encoder: z.object({ filename: z.string().min(1).max(160), sha256: hash }).strict(),
+  })
+  .strict();
+export type CharacterFiles = z.infer<typeof characterFilesSchema>;
+export interface IPAdapterCharacterStatus {
+  state: 'not-installed' | 'downloading' | 'ready' | 'error';
+  message: string;
+  progress?: number;
+}
 export interface IPAdapterStatus {
   state: 'not-installed' | 'staging' | 'staged' | 'activating' | 'ready' | 'error';
   message: string;
   progress?: number;
   bundle?: ReviewedIPAdapterBundle;
+  /** The optional Character mode files. */
+  character: IPAdapterCharacterStatus;
 }
 const sourceSide = z.number().int().min(1).max(8192);
 export const ipAdapterPlanSchema = z
@@ -131,6 +144,7 @@ export const ipAdapterPlanSchema = z
       })
       .strict(),
     assets: ipAdapterBundleSchema,
+    character: characterFilesSchema.optional(),
     preprocessing: z
       .object({
         version: z.literal('explicit-square-then-upstream-clip224@1'),

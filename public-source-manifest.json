@@ -70,8 +70,8 @@
       "to": "src/main/hardware-profiles.ts"
     },
     {
-      "from": "src/main/ipadapter-lifecycle.ts",
-      "to": "src/main/ipadapter-lifecycle.ts"
+      "from": "tests/style-image.test.tsx",
+      "to": "tests/style-image.test.tsx"
     },
     {
       "from": "src/main/ipadapter.ts",
