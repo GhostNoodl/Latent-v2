@@ -471,8 +471,8 @@ export interface LatentAPI {
   recoverRuntimeUpdate(): Promise<void>;
   cancelRuntimeUpdate(): Promise<void>;
   getIPAdapterStatus(): Promise<IPAdapterStatus>;
-  stageIPAdapter(repair?: boolean): Promise<void>;
-  activateIPAdapter(): Promise<void>;
+  /** Downloads the style tools if needed, then restarts the engine by itself to load them. */
+  setupIPAdapter(repair?: boolean): Promise<void>;
   cancelIPAdapterSetup(): Promise<void>;
   getQwenConversation(): Promise<QwenConversationStore | null>;
   saveQwenConversation(value: QwenConversationStore): Promise<void>;

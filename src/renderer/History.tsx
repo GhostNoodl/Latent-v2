@@ -96,6 +96,7 @@ interface HistoryProps {
   enhanceMax?: number;
   onEdit?: (record: GenerationRecord) => void;
   onVideo?: (record: GenerationRecord) => void;
+  onStyle?: (record: GenerationRecord) => void;
   collections?: CollectionSnapshot;
   collectionActions?: CollectionActions;
   onCollectionChange?: (snapshot: CollectionSnapshot) => void;
@@ -117,6 +118,7 @@ export function History({
   enhanceMax,
   onEdit,
   onVideo,
+  onStyle,
   collections,
   collectionActions,
   onCollectionChange,
@@ -594,6 +596,7 @@ export function History({
             enhanceMax,
             onEdit,
             onVideo,
+            onStyle,
             onView: onSelect,
             onDetails: setDetails,
             onCollections: collections && collectionActions && onCollectionChange ? setCollectionRecord : undefined,

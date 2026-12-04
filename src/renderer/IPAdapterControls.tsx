@@ -1,30 +1,41 @@
-import { PackageSetupStorage } from './PackageSetupStorage';
 import { useEffect, useRef, useState } from 'react';
-import { Download, ImagePlus, Paintbrush, Power, X } from 'lucide-react';
+import { Download, ImagePlus, Paintbrush, Wrench, X } from 'lucide-react';
 import type { SourceImageAsset } from '../shared/source-types';
-import type { ModelFamily } from '../shared/types';
+import type { GenerationRecord, ModelFamily } from '../shared/types';
 import type { IPAdapterSettings, IPAdapterStatus } from '../shared/ipadapter-types';
-import { ipAdapterReferenceRectangle } from '../shared/ipadapter-workflow';
 import { IPADAPTER_RELEASE } from '../shared/ipadapter-release';
-import { Busy, Field, Notice, Toggle } from './ui';
+import { droppedImage, imageDropProps, sourceFromDrop } from './image-drag';
+import { Busy, Notice } from './ui';
 import './ipadapter.css';
 
 export interface IPAdapterControlsProps {
-  /** Composer ownership changes invalidate a pending import, even when reference settings stay absent. */
+  /** Composer ownership changes invalidate a pending import, even when the style settings stay absent. */
   draftRevision?: unknown;
   family: ModelFamily;
   value?: IPAdapterSettings;
-  frozen?: boolean;
   sources: SourceImageAsset[];
+  /** Saved pictures, so one dragged in from the Library or a strip is recognised. */
+  records?: GenerationRecord[];
+  /** The picture on the canvas, offered as a one-click style picture. */
+  selected?: GenerationRecord;
   status: IPAdapterStatus;
-  engineStopped: boolean;
   disabledReason?: string;
   onChange(value: IPAdapterSettings | undefined): void;
   onImportSource(): Promise<SourceImageAsset | null>;
-  onStage(): Promise<unknown>;
-  onActivate(): Promise<unknown>;
+  onSetup(repair: boolean): Promise<unknown>;
   onCancelSetup(): Promise<unknown> | void;
 }
+
+const MODES = [
+  { id: 'style', label: 'Look', hint: 'Copies the colors, lighting and art style. Your prompt decides what’s in it.' },
+  { id: 'composition', label: 'Layout', hint: 'Copies where things sit in the frame. Your prompt decides the look.' },
+  { id: 'balanced', label: 'Both', hint: 'Copies as much as it can: look, layout and some of the subject too.' },
+] as const;
+
+/** Starting strength per mode: Look and Layout need a firm push, Both overpowers the prompt quickly. */
+const startingWeight = (mode: IPAdapterSettings['mode'], family: ModelFamily) =>
+  mode === 'balanced' ? (family === 'illustrious' ? 0.3 : 0.6) : mode === 'style' ? 0.8 : 0.9;
+
 export function ipAdapterSettingsForSource(
   source: SourceImageAsset,
   family: ModelFamily,
@@ -32,8 +43,8 @@ export function ipAdapterSettingsForSource(
 ): IPAdapterSettings {
   return {
     ...(existing ?? {
-      mode: 'balanced',
-      weight: family === 'illustrious' ? 0.3 : 0.65,
+      mode: 'style',
+      weight: startingWeight('style', family),
       startPercent: 0,
       endPercent: 1,
       framing: 'center-crop',
@@ -42,33 +53,92 @@ export function ipAdapterSettingsForSource(
     sourceSha256: source.normalized.sha256,
   };
 }
+
+/** A slider in percent with a box you can type into. */
+function Percent({
+  label,
+  max,
+  value,
+  onChange,
+}: {
+  label: string;
+  max: number;
+  value: number;
+  onChange(value: number): void;
+}) {
+  const percent = Math.round(value * 100);
+  const [text, setText] = useState(String(percent));
+  const [shown, setShown] = useState(percent);
+  if (shown !== percent) {
+    setShown(percent);
+    setText(String(percent));
+  }
+  const valid = (raw: string) => {
+    const next = Number(raw);
+    return raw.trim() && Number.isFinite(next) && next >= 0 && next <= max ? Math.round(next) : undefined;
+  };
+  return (
+    <div className="style-slider">
+      <span>
+        <span>{label}</span>
+        <span className="style-number">
+          <input
+            type="number"
+            aria-label={`${label} number`}
+            min={0}
+            max={max}
+            step={5}
+            value={text}
+            onChange={event => {
+              setText(event.target.value);
+              const next = valid(event.target.value);
+              if (next !== undefined) onChange(next / 100);
+            }}
+            onBlur={() => setText(String(valid(text) ?? percent))}
+          />
+          <span className="muted">%</span>
+        </span>
+      </span>
+      <input
+        type="range"
+        aria-label={label}
+        min={0}
+        max={max}
+        step={5}
+        value={percent}
+        onChange={event => onChange(Number(event.target.value) / 100)}
+      />
+    </div>
+  );
+}
+
 export function IPAdapterControls({
   draftRevision,
   family,
   value,
-  frozen,
   sources,
+  records = [],
+  selected,
   status,
-  engineStopped,
   disabledReason,
   onChange,
   onImportSource,
-  onStage,
-  onActivate,
+  onSetup,
   onCancelSetup,
 }: IPAdapterControlsProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [dropOver, setDropOver] = useState(false);
+  const flyout = useRef<HTMLDetailsElement>(null);
   const latest = useRef({ value, family });
   latest.current = { value, family };
-  const ownership = useRef({ draftRevision, value, family, frozen, revision: 0 });
+  const ownership = useRef({ draftRevision, value, family, revision: 0 });
   if (
     ownership.current.draftRevision !== draftRevision ||
     ownership.current.value !== value ||
-    ownership.current.family !== family ||
-    ownership.current.frozen !== frozen
+    ownership.current.family !== family
   )
-    ownership.current = { draftRevision, value, family, frozen, revision: ownership.current.revision + 1 };
+    ownership.current = { draftRevision, value, family, revision: ownership.current.revision + 1 };
   const mounted = useRef(true),
     importRequest = useRef(0),
     working = useRef(false);
@@ -79,29 +149,16 @@ export function IPAdapterControls({
       importRequest.current++;
     };
   }, []);
-  const source = sources.find(source => source.id === value?.sourceId);
+  const source = sources.find(item => item.id === value?.sourceId);
+  const ready = status.state === 'ready';
   const settingUp = status.state === 'staging' || status.state === 'activating';
-  const canActivate = status.state === 'staged' || (status.state === 'error' && Boolean(status.bundle));
-  const setupMessage =
-    status.state === 'ready'
-      ? engineStopped
-        ? 'Image reference is installed. Start the engine to use it.'
-        : 'Image reference is installed and ready.'
-      : status.state === 'staged' && engineStopped
-        ? 'Image reference is downloaded. Turn it on, then start the engine.'
-        : status.message;
-  let framingError = '';
-  let rectangle: ReturnType<typeof ipAdapterReferenceRectangle> | undefined;
-  if (source && value) {
-    try {
-      rectangle = ipAdapterReferenceRectangle(source.normalized.width, source.normalized.height, value.framing);
-    } catch (error) {
-      framingError = error instanceof Error ? error.message : String(error);
-    }
-  }
-  function choose(source: SourceImageAsset) {
+  const tooBig = source && source.normalized.width * source.normalized.height > 4 * 1024 * 1024;
+  const mode = MODES.find(item => item.id === value?.mode) ?? MODES[0];
+  const recent = sources.filter(item => item.id !== value?.sourceId).slice(0, 5);
+
+  function choose(picked: SourceImageAsset) {
     importRequest.current++;
-    onChange(ipAdapterSettingsForSource(source, latest.current.family, latest.current.value));
+    onChange(ipAdapterSettingsForSource(picked, latest.current.family, latest.current.value));
     setError('');
   }
   function change(patch: Partial<IPAdapterSettings>) {
@@ -115,234 +172,237 @@ export function IPAdapterControls({
     setError('');
     try {
       await task();
-    } catch (error) {
-      if (mounted.current) setError(error instanceof Error ? error.message : String(error));
+    } catch (reason) {
+      if (mounted.current) setError(reason instanceof Error ? reason.message : String(reason));
     } finally {
       working.current = false;
       if (mounted.current) setBusy(false);
     }
   }
-  async function importSource() {
+  /** Picks whatever `load` brings back, unless the draft moved on while it was loading. */
+  async function pick(load: () => Promise<SourceImageAsset | null>) {
     const request = ++importRequest.current,
       revision = ownership.current.revision;
-    const source = await onImportSource();
-    if (source && mounted.current && request === importRequest.current && revision === ownership.current.revision)
-      choose(source);
+    const picked = await load();
+    if (picked && mounted.current && request === importRequest.current && revision === ownership.current.revision)
+      choose(picked);
   }
-  async function cancelSetup() {
-    try {
-      await onCancelSetup();
-    } catch (error) {
-      setError(error instanceof Error ? error.message : String(error));
-    }
-  }
+  const keep = async (picked: Promise<SourceImageAsset>) => window.latent.keepSource((await picked).id);
+
   return (
-    <details className="advanced ipadapter-controls tune-flyout">
+    <details
+      className={`advanced ipadapter-controls tune-flyout ${dropOver ? 'drop-over' : ''}`}
+      ref={flyout}
+      {...imageDropProps(
+        setDropOver,
+        transfer => {
+          const drop = droppedImage(transfer, records);
+          if (flyout.current) flyout.current.open = true;
+          if (!drop) return setError('Drop a PNG, JPG or WebP picture.');
+          void run(() => pick(() => keep(sourceFromDrop(drop))));
+        },
+        busy || !ready,
+      )}
+    >
       <summary>
         <Paintbrush size={15} />
         Style from an image{value && <span className="extra-status">On</span>}
       </summary>
       <div className="advanced-grid">
-        <p className="muted small">
-          Borrow visual cues from one reference while creating a new image from your prompt. Balanced, style and
-          composition modes guide the model differently; similarity and layout are not guaranteed.
-        </p>
-        <div className="button-row">
-          <button type="button" disabled={busy} onClick={() => void run(importSource)}>
-            <ImagePlus size={14} />
-            Import reference
-          </button>
-        </div>
-        <Field label="Saved image reference">
-          <select
-            value={value?.sourceId ?? ''}
-            disabled={busy}
-            onChange={event => {
-              const source = sources.find(source => source.id === event.target.value);
-              if (source) choose(source);
-            }}
-          >
-            <option value="">Choose a saved source…</option>
-            {value && !source && <option value={value.sourceId}>Missing reference</option>}
-            {sources.map(source => (
-              <option key={source.id} value={source.id}>
-                {source.name}
-              </option>
-            ))}
-          </select>
-        </Field>
-        {disabledReason && <Notice>{disabledReason}</Notice>}
-        {frozen && (
-          <Notice>
-            This image reference uses its saved framing and dependency versions. Editing the reference controls creates
-            a new recipe.
-          </Notice>
-        )}
-        {value && (
+        {!ready ? (
           <>
-            <Toggle
-              checked
-              label="Use this image reference"
-              onChange={() => {
-                importRequest.current++;
-                onChange(undefined);
-              }}
-            />
-            {source && (
-              <div className="ipadapter-reference">
-                <div className={`ipadapter-reference-image ${value.framing}`}>
-                  <img src={`latent-asset://source/${source.id}`} alt={`IP Adapter reference: ${source.name}`} />
+            <p className="muted small">
+              Show Latent a picture and it borrows the look for your next one: the colors, the lighting, the art style.
+              Your prompt still decides what’s in it. Works with SDXL and Illustrious models.
+            </p>
+            {settingUp ? (
+              <div className="ipadapter-setup">
+                <Busy active />
+                <progress max={100} value={status.progress ?? 0} />
+                <span className="muted small">{status.message}</span>
+                <button type="button" onClick={() => void run(async () => onCancelSetup())}>
+                  <X size={13} />
+                  Cancel
+                </button>
+              </div>
+            ) : status.state === 'error' ? (
+              <>
+                <Notice error>{status.message}</Notice>
+                <div className="button-row">
+                  <button type="button" disabled={busy} onClick={() => void run(() => onSetup(true))}>
+                    <Wrench size={14} />
+                    Repair
+                  </button>
                 </div>
-                <div>
-                  <strong>{source.name}</strong>
+              </>
+            ) : (
+              <>
+                <div className="button-row">
+                  <button type="button" disabled={busy} onClick={() => void run(() => onSetup(false))}>
+                    <Download size={14} />
+                    {status.state === 'staged' ? 'Finish setup' : 'Get it · 3.4 GB'}
+                  </button>
+                </div>
+                <p className="muted small">
+                  {status.state === 'staged'
+                    ? 'It’s downloaded. The engine restarts by itself to finish, so let the queue empty first.'
+                    : 'One-time download. The engine restarts by itself at the end.'}
+                </p>
+              </>
+            )}
+            {error && <Notice error>{error}</Notice>}
+            <details className="ipadapter-provenance">
+              <summary>What gets downloaded</summary>
+              <a href={IPADAPTER_RELEASE.modelCardUrl} target="_blank" rel="noreferrer">
+                IP-Adapter Plus for SDXL · Apache-2.0
+              </a>
+              <a href={IPADAPTER_RELEASE.encoderOriginUrl} target="_blank" rel="noreferrer">
+                The image reader it uses (CLIP ViT-H) · MIT
+              </a>
+              <a href={IPADAPTER_RELEASE.codeSourceUrl} target="_blank" rel="noreferrer">
+                IPAdapter Plus engine add-on · GPL-3.0
+              </a>
+            </details>
+          </>
+        ) : (
+          <>
+            <div className="style-pick">
+              <button
+                type="button"
+                className={`style-thumb ${source ? value?.framing : 'empty'}`}
+                disabled={busy}
+                title="Pick a picture from your PC"
+                onClick={() => void run(() => pick(onImportSource))}
+              >
+                {source ? (
+                  <img src={`latent-asset://source/${source.id}`} alt={`Style picture: ${source.name}`} />
+                ) : (
+                  <>
+                    <ImagePlus size={20} />
+                    <span>Pick or drop a picture</span>
+                  </>
+                )}
+              </button>
+              <div className="style-pick-side">
+                {value ? (
+                  <>
+                    <strong title={source?.name}>{source?.name ?? 'Missing picture'}</strong>
+                    <div className="style-modes" role="radiogroup" aria-label="What to copy">
+                      {MODES.map(item => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={value.mode === item.id}
+                          className={value.mode === item.id ? 'active' : ''}
+                          title={item.hint}
+                          onClick={() =>
+                            // A strength left at its starting point follows the mode; one you set stays put.
+                            change({
+                              mode: item.id,
+                              ...(value.weight === startingWeight(value.mode, family)
+                                ? { weight: startingWeight(item.id, family) }
+                                : {}),
+                            })
+                          }
+                        >
+                          {item.label}
+                        </button>
+                      ))}
+                    </div>
+                    <p className="muted small">{mode.hint}</p>
+                  </>
+                ) : (
                   <p className="muted small">
-                    Original: {source.normalized.width} × {source.normalized.height}
+                    Latent borrows this picture’s look for your next one. Your prompt still decides what’s in it.
                   </p>
-                  {rectangle && (
-                    <p className="muted small">
-                      {value.framing === 'center-crop'
-                        ? `Square crop: ${rectangle.x}, ${rectangle.y} · ${rectangle.width} × ${rectangle.height}`
-                        : 'Entire image stretched to a square'}
-                      <br />
-                      Vision encoder input: 224 × 224
-                    </p>
+                )}
+                <div className="button-row">
+                  {selected && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void run(() => pick(() => keep(window.latent.useOutputAsSource(selected.id))))}
+                    >
+                      Use the one on screen
+                    </button>
+                  )}
+                  {value && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        importRequest.current++;
+                        onChange(undefined);
+                      }}
+                    >
+                      <X size={13} />
+                      Turn off
+                    </button>
                   )}
                 </div>
               </div>
-            )}
-            {(!source || source.normalized.sha256 !== value.sourceSha256) && (
-              <Notice error>
-                The reference is missing or changed. Restore its original source or choose a deliberate replacement.
-              </Notice>
-            )}
-            {framingError && <Notice error>{framingError}</Notice>}
-            <div className="two-columns">
-              <Field label="Reference influence">
-                <select
-                  value={value.mode}
-                  onChange={event => change({ mode: event.target.value as IPAdapterSettings['mode'] })}
-                >
-                  <option value="balanced">Balanced reference</option>
-                  <option value="style">Style guidance</option>
-                  <option value="composition">Composition guidance</option>
-                </select>
-              </Field>
-              <Field label="Reference framing">
-                <select
-                  value={value.framing}
-                  onChange={event => change({ framing: event.target.value as IPAdapterSettings['framing'] })}
-                >
-                  <option value="center-crop">Center square crop</option>
-                  <option value="stretch">Entire image · stretch to square</option>
-                </select>
-              </Field>
             </div>
-            <Field
-              label={`Reference strength · ${value.weight}`}
-              hint="Strength depends on the checkpoint and reference. Reduce it if colors or contrast become harsh. Zero leaves the baseline model unchanged."
-            >
-              <input
-                type="range"
-                min={0}
-                max={1.5}
-                step={0.05}
-                value={value.weight}
-                onChange={event => change({ weight: Number(event.target.value) })}
-              />
-            </Field>
-            <div className="two-columns">
-              <Field label="Start fraction">
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={value.startPercent}
-                  onChange={event => change({ startPercent: Number(event.target.value) })}
-                />
-              </Field>
-              <Field label="End fraction">
-                <input
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={value.endPercent}
-                  onChange={event => change({ endPercent: Number(event.target.value) })}
-                />
-              </Field>
-            </div>
-            {value.startPercent >= value.endPercent && (
-              <Notice error>Reference influence must start before it ends.</Notice>
+            {recent.length > 0 && (
+              <div className="style-recent" aria-label="Recent pictures">
+                {recent.map(item => (
+                  <button key={item.id} type="button" title={item.name} disabled={busy} onClick={() => choose(item)}>
+                    <img src={`latent-asset://source/${item.id}`} alt={item.name} loading="lazy" />
+                  </button>
+                ))}
+              </div>
             )}
-            <p className="muted small">
-              Works with SDXL and Illustrious text-to-image, one image at a time. Some other advanced tools may not work
-              alongside it.
-            </p>
+            {value && (
+              <>
+                <Percent label="Strength" max={150} value={value.weight} onChange={weight => change({ weight })} />
+                {value.weight === 0 && <p className="muted small">At 0% the style picture does nothing.</p>}
+                <details className="style-more">
+                  <summary>More</summary>
+                  <label className="checkbox-label">
+                    <input
+                      type="checkbox"
+                      checked={value.framing === 'stretch'}
+                      onChange={event => change({ framing: event.target.checked ? 'stretch' : 'center-crop' })}
+                    />
+                    Squash the whole picture in
+                  </label>
+                  <p className="muted small">
+                    Latent looks at a square. Normally that’s the middle of the picture; this squeezes all of it in
+                    instead.
+                  </p>
+                  <Percent
+                    label="Starts at"
+                    max={95}
+                    value={value.startPercent}
+                    onChange={startPercent =>
+                      change({ startPercent, endPercent: Math.max(value.endPercent, startPercent + 0.05) })
+                    }
+                  />
+                  <Percent
+                    label="Stops at"
+                    max={100}
+                    value={value.endPercent}
+                    onChange={endPercent =>
+                      change({
+                        endPercent: Math.max(0.05, endPercent),
+                        startPercent: Math.min(value.startPercent, Math.max(0.05, endPercent) - 0.05),
+                      })
+                    }
+                  />
+                  <p className="muted small">
+                    How far through making the picture the style applies. Stopping early (say 70%) leaves the prompt
+                    more room for fine detail.
+                  </p>
+                </details>
+              </>
+            )}
+            {value && (!source || source.normalized.sha256 !== value.sourceSha256) && (
+              <Notice error>That picture is gone or was changed. Pick it again.</Notice>
+            )}
+            {value && tooBig && <Notice error>That picture is too big (over 4 megapixels). Pick a smaller one.</Notice>}
+            {value && disabledReason && <Notice>{disabledReason}</Notice>}
+            {error && <Notice error>{error}</Notice>}
           </>
         )}
-        {status.state !== 'ready' && <PackageSetupStorage packageId="ipadapter" />}
-        <Notice>{setupMessage}</Notice>
-        {error && <Notice error>{error}</Notice>}
-        {settingUp ? (
-          <div className="ipadapter-setup">
-            <Busy active />
-            <progress max={100} value={status.progress ?? 0} />
-            <button type="button" onClick={() => void cancelSetup()}>
-              <X size={13} />
-              Cancel setup
-            </button>
-          </div>
-        ) : canActivate ? (
-          <div className="button-row">
-            <button type="button" disabled={busy || !engineStopped} onClick={() => void run(onActivate)}>
-              <Power size={14} />
-              {status.state === 'error' ? 'Try turning it on again' : 'Turn on image reference'}
-            </button>
-            {!engineStopped && (
-              <span className="muted small">
-                Stop the engine first (and let the queue finish). It needs a fresh start to load.
-              </span>
-            )}
-          </div>
-        ) : (
-          status.state !== 'ready' && (
-            <button
-              type="button"
-              disabled={busy || (status.state === 'error' && !engineStopped)}
-              onClick={() => void run(onStage)}
-            >
-              <Download size={14} />
-              {status.state === 'error' ? 'Repair reference tools' : 'Download reference tools · 3.38 GB'}
-            </button>
-          )
-        )}
-        {status.state === 'error' && (
-          <>
-            <p className="muted small">
-              Repair downloads fresh copies of any broken files and keeps the old ones aside. Stop the engine first,
-              then turn image reference back on.
-            </p>
-            {canActivate && (
-              <button type="button" disabled={busy || !engineStopped} onClick={() => void run(onStage)}>
-                Repair reference tools
-              </button>
-            )}
-          </>
-        )}
-        <details className="ipadapter-provenance">
-          <summary>What gets installed</summary>
-          <p className="muted small">IP Adapter Plus SDXL with the matching ViT-H vision encoder.</p>
-          <a href={IPADAPTER_RELEASE.modelCardUrl} target="_blank" rel="noreferrer">
-            Adapter model card · Apache-2.0
-          </a>
-          <a href={IPADAPTER_RELEASE.encoderOriginUrl} target="_blank" rel="noreferrer">
-            Original vision encoder · MIT
-          </a>
-          <a href={IPADAPTER_RELEASE.codeSourceUrl} target="_blank" rel="noreferrer">
-            Pinned IPAdapter Plus code · GPL-3.0
-          </a>
-        </details>
       </div>
     </details>
   );

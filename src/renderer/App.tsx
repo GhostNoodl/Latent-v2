@@ -126,7 +126,8 @@ import { AdvancedImageControls } from './AdvancedImageControls';
 import { ControlNetControls } from './ControlNetControls';
 import { Characters } from './Characters';
 import { activeRegionalPromptRegions } from '../shared/regional-prompt-types';
-import { IPAdapterControls } from './IPAdapterControls';
+import { IPAdapterControls, ipAdapterSettingsForSource } from './IPAdapterControls';
+import { STYLE_IMAGE_BLOCKERS } from '../shared/ipadapter-workflow';
 import { FaceDetailerEditor } from './FaceDetailerEditor';
 import './qwen-editor.css';
 import './video-studio.css';
@@ -1145,7 +1146,7 @@ export default function App() {
     : '';
   const regionalDisabledReason =
     input || draft.upscale || draft.controlNet || draft.ipAdapter || draft.split
-      ? 'Characters work on pictures made from text. Turn off image inputs, ControlNet and image reference first.'
+      ? 'Characters work on pictures made from text. Turn off image inputs, ControlNet and Style from an image first.'
       : undefined;
   const characterLoras = models.filter(
     model => model.kind === 'lora' && model.status === 'ready' && isLoraFamilyCompatible(model.family, draft.family),
@@ -1157,13 +1158,8 @@ export default function App() {
         : '')
     : '';
   const ipAdapterDisabledReason =
-    input ||
-    hires ||
-    draft.upscale ||
-    draft.controlNet ||
-    draft.regionalPrompts?.settings.enabled ||
-    draft.batchSize !== 1
-      ? 'Image reference currently uses one text-to-image pass, without other image workflows.'
+    input || draft.upscale || draft.controlNet || draft.regionalPrompts?.settings.enabled
+      ? STYLE_IMAGE_BLOCKERS
       : undefined;
   const ipAdapterSource = snapshot.sourceImages.sources.find(
     source => source.id === draft.ipAdapter?.settings.sourceId,
@@ -1171,11 +1167,11 @@ export default function App() {
   const ipAdapterError = draft.ipAdapter
     ? ipAdapterDisabledReason ||
       (snapshot.ipAdapter.state !== 'ready'
-        ? 'Set up and activate the image-reference tools first.'
+        ? 'Set up Style from an image first, or turn it off.'
         : !ipAdapterSource || ipAdapterSource.normalized.sha256 !== draft.ipAdapter.settings.sourceSha256
-          ? 'Choose the original image reference or a deliberate replacement.'
+          ? 'The style picture is gone or was changed. Pick it again.'
           : ipAdapterSource.normalized.width * ipAdapterSource.normalized.height > 4 * 1024 * 1024
-            ? 'Image reference supports source images up to 4 megapixels.'
+            ? 'The style picture is too big (over 4 megapixels). Pick a smaller one.'
             : '')
     : '';
   const cannotGenerate =
@@ -1204,6 +1200,23 @@ export default function App() {
   const onCollectionChange = (collections: CollectionSnapshot) =>
     setSnapshot(current => (current ? { ...current, collections } : current));
   const collectionProps = { collections: snapshot.collections, collectionActions, onCollectionChange };
+  /** Right-click > Use as style: the saved picture becomes the style picture for the next one. */
+  const canUseAsStyle =
+    snapshot.ipAdapter.state === 'ready' && !draft.imageModel && ['sdxl', 'illustrious'].includes(draft.family);
+  const useAsStyle = (record: GenerationRecord) =>
+    void run(
+      'style-picture',
+      async () => {
+        const source = await window.latent.keepSource((await window.latent.useOutputAsSource(record.id)).id);
+        changeDraft({
+          ipAdapter: {
+            settings: ipAdapterSettingsForSource(source, draftRef.current.family, draftRef.current.ipAdapter?.settings),
+          },
+        });
+        setPage('create');
+      },
+      'Style picture set. It’s in Tune under Style from an image.',
+    );
   const openInVideo = (record: GenerationRecord) => {
     selectPreview(record.id);
     setPage('video');
@@ -1743,18 +1756,17 @@ export default function App() {
                           draftRevision={draft}
                           family={draft.family}
                           value={draft.ipAdapter?.settings}
-                          frozen={Boolean(draft.ipAdapter?.frozen)}
                           sources={savedSources(snapshot.sourceImages.sources, draft.ipAdapter?.settings.sourceId)}
+                          records={snapshot.history}
+                          selected={selected}
                           status={snapshot.ipAdapter}
-                          engineStopped={snapshot.backend.state === 'stopped' && activeJobs.length === 0}
                           disabledReason={ipAdapterDisabledReason}
                           onChange={settings => changeDraft({ ipAdapter: settings ? { settings } : undefined })}
                           onImportSource={async () => {
                             const source = await window.latent.importSourceImage();
                             return source && window.latent.keepSource(source.id);
                           }}
-                          onStage={() => window.latent.stageIPAdapter(snapshot.ipAdapter.state === 'error')}
-                          onActivate={() => window.latent.activateIPAdapter()}
+                          onSetup={repair => window.latent.setupIPAdapter(repair)}
                           onCancelSetup={() => window.latent.cancelIPAdapterSetup()}
                         />
                       </>
@@ -2723,6 +2735,7 @@ export default function App() {
                     enhanceMax={enhanceMax}
                     onEdit={record => setQwenEditor({ record })}
                     onVideo={openInVideo}
+                    onStyle={canUseAsStyle ? useAsStyle : undefined}
                     records={createHistory}
                     selectedId={selected?.id}
                     onSelect={selectImage}
@@ -2746,6 +2759,7 @@ export default function App() {
                   enhanceMax={enhanceMax}
                   onEdit={record => setQwenEditor({ record })}
                   onVideo={openInVideo}
+                  onStyle={canUseAsStyle ? useAsStyle : undefined}
                   library
                   records={snapshot.history}
                   selectedId={selected?.id}
@@ -2953,6 +2967,7 @@ export default function App() {
             enhanceMax,
             onEdit: record => setQwenEditor({ record }),
             onVideo: openInVideo,
+            onStyle: canUseAsStyle ? useAsStyle : undefined,
             onTrash: record => trashImages([record]),
           }}
         />

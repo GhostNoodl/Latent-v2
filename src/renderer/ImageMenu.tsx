@@ -9,6 +9,7 @@ import {
   Hash,
   Image,
   Layers,
+  Paintbrush,
   PenLine,
   RotateCcw,
   SlidersHorizontal,
@@ -31,6 +32,8 @@ export interface ImageMenuActions {
   enhanceMax?: number;
   onEdit?(record: GenerationRecord): void;
   onVideo?(record: GenerationRecord): void;
+  /** Borrow this picture's look for the next one (Style from an image). */
+  onStyle?(record: GenerationRecord): void;
   onView?(record: GenerationRecord): void;
   onDetails?(record: GenerationRecord): void;
   onCollections?(record: GenerationRecord): void;
@@ -104,6 +107,12 @@ export function ImageMenu({
             label: 'Make a video from it',
             icon: <Clapperboard size={15} />,
             onSelect: () => actions.onVideo!(record),
+          },
+          actions.onStyle && {
+            label: 'Use as style',
+            icon: <Paintbrush size={15} />,
+            title: 'Borrow this picture’s look for your next one.',
+            onSelect: () => actions.onStyle!(record),
           },
         ],
         [

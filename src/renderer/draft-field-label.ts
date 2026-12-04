@@ -15,7 +15,7 @@ const labels: Record<string, string> = {
   faceDetailer: 'the face fix settings',
   upscale: 'the upscale settings',
   controlNet: 'the ControlNet settings',
-  ipAdapter: 'the image reference settings',
+  ipAdapter: 'the style picture',
   regionalPrompts: 'the characters',
   dynamicPrompts: 'the prompt variations',
 };

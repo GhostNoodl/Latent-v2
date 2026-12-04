@@ -447,7 +447,7 @@ function assertModelLocationsReady(allowModelChange = false) {
   const runtimeProblem = runtimeCoordinator?.blockedReason();
   if (runtimeProblem) throw new Error(runtimeProblem);
   if (ipAdapter?.status().state === 'activating')
-    throw new Error('Wait for reference-tool activation to finish before starting or queuing generation.');
+    throw new Error('Wait a moment, Style from an image is finishing its setup.');
   const state = modelLocations.snapshot();
   if (state.recoveryRequired || state.error)
     throw new Error(state.error || 'Recover the interrupted model move in Models before starting generation.');
@@ -1193,6 +1193,36 @@ async function initialize() {
           { allowRetainedJobs: true },
         ),
       ),
+    setupIPAdapter: async repair => {
+      const fix = z.boolean().optional().parse(repair) ?? false;
+      let restart = false;
+      try {
+        // The download runs with the engine up; only the last step needs it stopped for a moment.
+        if (!fix && !['staged', 'ready'].includes(ipAdapter.status().state)) await ipAdapter.stage();
+        await models.library.withShared('setting up Style from an image', async () => {
+          assertModelLocationsReady();
+          if (['not-installed', 'installing'].includes(backend.status().state))
+            throw new Error('Set up the engine first.');
+          await jobs.withRuntimeMaintenance(
+            async () => {
+              await backendActivity.assertIdle('finish setting up Style from an image');
+              if (backend.status().state !== 'stopped') {
+                restart = true;
+                await backend.stop();
+                await backendActivity.refresh();
+              }
+              if (fix) await ipAdapter.stage(true);
+              await ipAdapter.activate();
+            },
+            { allowRetainedJobs: false },
+          );
+        });
+      } finally {
+        broadcast();
+        // Bring the engine back even when setup fails; it simply starts without the style tools.
+        if (restart) await startEngine();
+      }
+    },
     checkSageAttention: async () => sageAttention.refresh(),
     installSageAttention: async () => {
       let restart = false;

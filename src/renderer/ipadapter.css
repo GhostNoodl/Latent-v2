@@ -1,45 +1,133 @@
-.ipadapter-reference {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 14px;
-  align-items: center;
-  padding: 10px;
-  border: 1px solid var(--border);
-  border-radius: 10px;
+.ipadapter-controls.drop-over > summary {
+  outline: 2px dashed var(--accent);
+  outline-offset: -2px;
 }
-.ipadapter-reference-image {
-  width: 150px;
-  height: 150px;
+.ipadapter-controls .style-pick {
+  display: flex;
+  gap: 12px;
+  align-items: stretch;
+}
+.ipadapter-controls .style-thumb {
+  width: 120px;
+  height: 120px;
   flex-shrink: 0;
-  border-radius: 7px;
+  padding: 0;
+  border-radius: 8px;
   overflow: hidden;
   background: #171920;
 }
-.ipadapter-reference-image img {
+.ipadapter-controls .style-thumb.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  border: 1px dashed var(--border);
+  font-size: 12px;
+  text-align: center;
+  white-space: normal;
+}
+.ipadapter-controls .style-thumb img {
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
 }
-.ipadapter-reference-image.stretch img {
+.ipadapter-controls .style-thumb.stretch img {
   object-fit: fill;
 }
-.ipadapter-reference > div:last-child {
-  flex: 1 1 180px;
+.ipadapter-controls .style-pick-side {
+  flex: 1;
   min-width: 0;
-  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
-.ipadapter-controls .two-columns:has(select) {
-  grid-template-columns: minmax(0, 1fr);
+.ipadapter-controls .style-pick-side strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+.ipadapter-controls .style-pick-side p {
+  margin: 0;
+}
+.ipadapter-controls .style-pick-side .button-row {
+  margin-top: auto;
+}
+.ipadapter-controls .style-modes {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+.ipadapter-controls .style-modes button {
+  padding: 4px 6px;
+  font-size: 12px;
+}
+.ipadapter-controls .style-modes button.active {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.ipadapter-controls .style-recent {
+  display: flex;
+  gap: 6px;
+}
+.ipadapter-controls .style-recent button {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.ipadapter-controls .style-recent img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.ipadapter-controls .style-slider {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+.ipadapter-controls .style-slider > span {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.ipadapter-controls .style-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ipadapter-controls .style-number input {
+  width: 4.5em;
+  padding: 1px 4px;
+  font-size: 12px;
+  text-align: right;
+}
+.ipadapter-controls .style-more {
+  font-size: 12px;
+}
+.ipadapter-controls .style-more[open] {
+  display: grid;
+  gap: 8px;
+}
+.ipadapter-controls .style-more p {
+  margin: 0;
 }
 .ipadapter-setup {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 10px;
 }
 .ipadapter-setup progress {
   flex: 1;
-  min-width: 40px;
+  min-width: 80px;
 }
 .ipadapter-provenance {
   font-size: 12px;
@@ -47,10 +135,4 @@
 .ipadapter-provenance a {
   display: block;
   margin-top: 8px;
-}
-@media (max-width: 620px) {
-  .ipadapter-reference-image {
-    width: 110px;
-    height: 110px;
-  }
 }

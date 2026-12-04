@@ -70,53 +70,22 @@ export function RecipeExtras({ record }: { record: GenerationRecord }) {
       )}
       {record.ipAdapter && (
         <section>
-          <h3>Image reference · IP Adapter</h3>
+          <h3>Style from an image</h3>
           <figure>
             <img
               src={`latent-asset://source/${record.ipAdapter.source.id}`}
-              alt={`Retained reference: ${record.ipAdapter.source.name}`}
+              alt={`Style picture: ${record.ipAdapter.source.name}`}
             />
-            <figcaption>
-              {record.ipAdapter.source.name} · {record.ipAdapter.source.width} × {record.ipAdapter.source.height}
-            </figcaption>
+            <figcaption>{record.ipAdapter.source.name}</figcaption>
           </figure>
           <p>
-            {record.ipAdapter.settings.mode} guidance · strength {record.ipAdapter.settings.weight} ·{' '}
-            {record.ipAdapter.settings.startPercent}–{record.ipAdapter.settings.endPercent} of sampling
-            {!record.ipAdapter.applied && ' · zero influence, baseline model unchanged'}
+            {{ style: 'Look', composition: 'Layout', balanced: 'Both' }[record.ipAdapter.settings.mode]} · strength{' '}
+            {Math.round(record.ipAdapter.settings.weight * 100)}%
+            {(record.ipAdapter.settings.startPercent > 0 || record.ipAdapter.settings.endPercent < 1) &&
+              ` · from ${Math.round(record.ipAdapter.settings.startPercent * 100)}% to ${Math.round(record.ipAdapter.settings.endPercent * 100)}%`}
+            {record.ipAdapter.settings.framing === 'stretch' && ' · whole picture squashed in'}
+            {!record.ipAdapter.applied && ' · at 0%, so it did nothing'}
           </p>
-          <p className="muted small">
-            {record.ipAdapter.settings.framing === 'center-crop'
-              ? 'Center square crop'
-              : 'Entire image stretched to square'}{' '}
-            · rectangle {record.ipAdapter.preprocessing.sourceRectangle.x},{' '}
-            {record.ipAdapter.preprocessing.sourceRectangle.y} · {record.ipAdapter.preprocessing.sourceRectangle.width}{' '}
-            × {record.ipAdapter.preprocessing.sourceRectangle.height} · vision input 224 × 224. Reference guidance does
-            not guarantee a matching subject or layout.
-          </p>
-          <details>
-            <summary>Reference identities</summary>
-            <dl className="metadata">
-              <dt>Source SHA-256</dt>
-              <dd className="inline-path">{record.ipAdapter.source.sha256}</dd>
-              <dt>Original generation</dt>
-              <dd className="inline-path">{record.ipAdapterSource?.originGenerationId ?? 'Imported reference'}</dd>
-              {record.ipAdapter.assets.models.map(model => (
-                <div key={model.role}>
-                  <dt>{model.role}</dt>
-                  <dd className="inline-path">
-                    {model.filename}
-                    <br />
-                    {model.sha256}
-                  </dd>
-                </div>
-              ))}
-              <dt>Custom node revision</dt>
-              <dd className="inline-path">{record.ipAdapter.assets.code.revision}</dd>
-              <dt>Recipe version</dt>
-              <dd>{record.ipAdapter.version}</dd>
-            </dl>
-          </details>
         </section>
       )}
       {record.qwenEdit && (

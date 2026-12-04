@@ -223,10 +223,10 @@ export function builtInStorageCatalog(
     ...videoPackages,
     entry(
       'ipadapter',
-      'IP Adapter reference guidance',
+      'Style from an image',
       statuses.ipAdapter,
       [ip.weights, path.join(paths.models, 'ipadapter'), path.join(paths.models, 'clip_vision'), ip.liveCode],
-      ['Private image engine', 'Reviewed IP Adapter custom code', 'ViT-H image encoder'],
+      ['The engine', 'IP-Adapter add-on', 'CLIP ViT-H image reader'],
       [
         ...IPADAPTER_RELEASE.models.map(pin =>
           artifact(pin, path.join(ip.weights, pin.filename), [path.join(paths.models, pin.directory, pin.filename)]),

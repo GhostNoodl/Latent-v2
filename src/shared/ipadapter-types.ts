@@ -14,7 +14,7 @@ export const ipAdapterSettingsSchema = z
     endPercent: z.number().finite().min(0).max(1),
   })
   .strict()
-  .refine(settings => settings.startPercent < settings.endPercent, 'Reference influence must start before it ends.');
+  .refine(settings => settings.startPercent < settings.endPercent, 'The style has to start before it ends.');
 export type IPAdapterSettings = z.infer<typeof ipAdapterSettingsSchema>;
 const file = z
   .object({
@@ -76,7 +76,7 @@ export const ipAdapterBundleSchema = z
   .strict()
   .superRefine((bundle, ctx) => {
     const fail = () =>
-      ctx.addIssue({ code: 'custom', message: 'IP Adapter metadata differs from the reviewed pinned bundle.' });
+      ctx.addIssue({ code: 'custom', message: 'The style files don’t match the ones Latent expects.' });
     const sameFile = (
       actual: z.infer<typeof file>,
       expected: { filename: string; bytes: number; sha256: string; url: string },
@@ -105,8 +105,6 @@ export const ipAdapterBundleSchema = z
     bundle.provenance.supportFiles.forEach((actual, index) => {
       if (!sameFile(actual, IPADAPTER_RELEASE.supportFiles[index])) fail();
     });
-    for (const [name, version] of Object.entries(IPADAPTER_RELEASE.runtimeTarget.dependencies))
-      if (bundle.dependencies[name as keyof typeof bundle.dependencies] !== version) fail();
   });
 export type ReviewedIPAdapterBundle = z.infer<typeof ipAdapterBundleSchema>;
 export type IPAdapterModelValidation = z.infer<typeof validation>;
