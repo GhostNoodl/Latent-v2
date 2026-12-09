@@ -170,6 +170,7 @@ export function backendArguments(
     '--database-url',
     `sqlite:///${path.join(paths.user, 'comfyui.db').replaceAll('\\', '/')}`,
     '--disable-auto-launch',
+    // Older engines only know this name; the launcher swaps in --offline where the engine has it.
     '--disable-api-nodes',
     '--preview-method',
     'latent2rgb',
@@ -272,6 +273,9 @@ try:
 except OSError:
     known_args = ''
 sys.argv = [a for a in sys.argv if a != '--disable-pinned-memory' or a in known_args]
+# ComfyUI renamed --disable-api-nodes to --offline and plans to drop the old name.
+if '"--offline"' in known_args:
+    sys.argv = ['--offline' if a == '--disable-api-nodes' else a for a in sys.argv]
 sys.path.insert(0, os.path.dirname(backend_main))
 sys.argv[0] = backend_main
 runpy.run_path(backend_main, run_name='__main__')

@@ -207,6 +207,7 @@ export class AppUpdateService {
           this.publicKeys,
         );
       this.file = undefined;
+      await this.tidy(release?.name).catch(() => undefined);
       this.update({
         release,
         lastChecked: new Date().toISOString(),
@@ -222,6 +223,18 @@ export class AppUpdateService {
     if ((await fs.lstat(dir)).isSymbolicLink() || (await fs.realpath(dir)) !== path.join(root, 'app-updates'))
       throw Error('The update cache must be a regular studio folder.');
     return dir;
+  }
+  /**
+   * Removes installers and download leftovers from earlier updates. Each installer is over 100 MB,
+   * and nothing else ever cleared them. Only the newest offered installer is kept.
+   */
+  private async tidy(keep?: string) {
+    const dir = await this.directory();
+    for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || entry.name === keep) continue;
+      if (!/^Latent-v2-[\w.-]+-Setup-[\w.-]+\.exe(\.invalid-[\w-]+)?$|^[\w-]+\.part$/.test(entry.name)) continue;
+      await fs.unlink(path.join(dir, entry.name)).catch(() => undefined);
+    }
   }
   private async verify(file: string, release: AppRelease) {
     const dir = await this.directory();
