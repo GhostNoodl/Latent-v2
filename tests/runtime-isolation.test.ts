@@ -174,6 +174,7 @@ describe('managed runtime isolation', () => {
 
   it('has a crash watchdog bound to its specific Electron owner', () => {
     const source = launcherSource();
+    expect(source).toContain("'--offline' if a == '--disable-api-nodes' else a");
     expect(source).toContain("os.environ['LATENT_PARENT_PID']");
     expect(source).toContain('WaitForSingleObject');
     expect(source).toContain('os._exit(0)');

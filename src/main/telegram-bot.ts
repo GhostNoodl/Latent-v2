@@ -526,8 +526,15 @@ export class TelegramBotService {
         for (const update of updates) {
           if (signal.aborted) return;
           this.ports.store.setState(OFFSET_STATE, update.update_id + 1);
-          if (update.message) await this.handle(token, update.message, signal);
-          else if (update.callback_query) await this.handleButton(token, update.callback_query, signal);
+          // One message that can't be answered (a blocked chat, a reply Telegram refuses) is not a
+          // lost connection. If Telegram really is unreachable, the next poll notices.
+          try {
+            if (update.message) await this.handle(token, update.message, signal);
+            else if (update.callback_query) await this.handleButton(token, update.callback_query, signal);
+          } catch (error) {
+            if (signal.aborted) return;
+            this.ports.log(`Telegram: could not answer a message: ${this.redact(message(error))}`);
+          }
         }
       } catch (error) {
         if (signal.aborted) return;

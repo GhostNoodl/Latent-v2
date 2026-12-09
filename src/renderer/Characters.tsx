@@ -1,3 +1,4 @@
+import { WeightBox } from './WeightBox';
 import { useRef, useState, type PointerEvent } from 'react';
 import { ArrowLeftRight, Plus, X } from 'lucide-react';
 import {
@@ -493,19 +494,12 @@ function CharacterCard({
                 <span className="character-lora-name" title={asset?.filename ?? lora.modelId} style={{ color }}>
                   {name}
                 </span>
-                <input
-                  type="number"
+                <WeightBox
                   step={0.05}
                   aria-label={`Weight for ${name}`}
                   value={lora.weight}
-                  onChange={event =>
-                    setLoras(
-                      picked.map((item, at) =>
-                        at === index
-                          ? { ...item, weight: Number(event.target.value), clipWeight: Number(event.target.value) }
-                          : item,
-                      ),
-                    )
+                  onChange={weight =>
+                    setLoras(picked.map((item, at) => (at === index ? { ...item, weight, clipWeight: weight } : item)))
                   }
                 />
                 <button

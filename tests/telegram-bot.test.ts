@@ -816,3 +816,23 @@ it('asks what to change when Change is tapped under a picture, then edits it', a
     lineage: { parentRecordId: recordId },
   });
 });
+
+it('keeps listening when one reply fails, like a stranger who blocked the bot', async () => {
+  const h = harness();
+  const real = h.ports.fetch;
+  h.ports.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    if (String(input).endsWith('/sendMessage') && JSON.parse(String(init?.body)).chat_id === STRANGER)
+      return new Response(
+        JSON.stringify({ ok: false, error_code: 403, description: 'Forbidden: bot was blocked by the user' }),
+        { status: 403 },
+      );
+    return real(input, init);
+  }) as typeof fetch;
+  bot = new TelegramBotService(h.ports);
+  await bot.setToken(TOKEN);
+  await bot.saveSettings({ enabled: true, allowedUserIds: [String(OWNER)] });
+  await h.until(() => bot!.status().state === 'online');
+  h.push(h.message(STRANGER, '/start'), h.message(OWNER, 'a quiet lake'));
+  await h.until(() => h.queued.length === 1);
+  expect(bot.status().state).toBe('online');
+});

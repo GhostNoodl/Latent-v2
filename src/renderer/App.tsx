@@ -30,6 +30,7 @@ import { CanvasViewport } from './CanvasViewport';
 import { formatSeconds, useCountdown } from './generation-eta';
 import { SizePeek } from './SizePeek';
 import { cfgInputProps } from './cfg-input';
+import { WeightBox } from './WeightBox';
 import { SizePicker } from './SizePicker';
 import { SavedPrompts } from './SavedPrompts';
 import { PromptSnippets } from './PromptSnippets';
@@ -1951,15 +1952,14 @@ export default function App() {
                                   value={Math.min(2, Math.max(0, lora.weight))}
                                   onChange={event => updateLora(rowIndex, { weight: Number(event.target.value) })}
                                 />
-                                <input
-                                  type="number"
+                                <WeightBox
                                   className="lora-row-weight"
                                   aria-label={`Weight for ${name}`}
                                   title="Weight (type any value)"
                                   step={0.05}
                                   disabled={lora.off}
                                   value={lora.weight}
-                                  onChange={event => updateLora(rowIndex, { weight: Number(event.target.value) })}
+                                  onChange={weight => updateLora(rowIndex, { weight })}
                                 />
                               </div>
                               {/* Trigger words stay in view; the arrow only opens CLIP weight and notes. */}

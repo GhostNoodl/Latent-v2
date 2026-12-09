@@ -1928,6 +1928,14 @@
       "to": "tests/auto-pick-button.test.tsx"
     },
     {
+      "from": "src/renderer/WeightBox.tsx",
+      "to": "src/renderer/WeightBox.tsx"
+    },
+    {
+      "from": "tests/weight-box.test.tsx",
+      "to": "tests/weight-box.test.tsx"
+    },
+    {
       "from": "tests/face-detector-worker.test.ts",
       "to": "tests/face-detector-worker.test.ts"
     }

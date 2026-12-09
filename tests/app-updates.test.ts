@@ -320,3 +320,12 @@ it('lets a slow download finish but gives up once data stops arriving', async ()
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+it('clears installers from earlier updates when it checks, keeping the one on offer and unrelated files', () =>
+  fixture(async (s, root) => {
+    const dir = path.join(root, 'app-updates');
+    await fs.mkdir(dir, { recursive: true });
+    const old = ['Latent-v2-0.1.0-Setup-x64-unsigned.exe', 'Latent-v2-0.1.1-Setup-x64-unsigned.exe', 'abc-123.part'];
+    for (const name of [...old, installerName, 'notes.txt']) await fs.writeFile(path.join(dir, name), 'x');
+    await s.check();
+    expect((await fs.readdir(dir)).sort()).toEqual([installerName, 'notes.txt'].sort());
+  }));
