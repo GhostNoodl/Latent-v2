@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React, { act, useRef } from 'react';
+import React, { act, useEffect, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
 import { AutoPickOptions, useAutoPick } from '../src/renderer/AutoPickOptions';
@@ -35,10 +35,12 @@ async function mount() {
   const forgetPaint = () => {
     remembered = false;
   };
-  let pick!: Pick;
-  function Harness({ tool }: { tool: PaintTool }) {
+  const seen: Pick[] = [];
+  const report = (value: Pick) => void seen.push(value);
+  function Harness({ tool, onPick }: { tool: PaintTool; onPick: (value: Pick) => void }) {
     const handle = useRef(paint as unknown as EditPaintHandle);
-    pick = useAutoPick({ paint: handle, tool, sourceId: async () => 'src_1', run: task => task() });
+    const pick = useAutoPick({ paint: handle, tool, sourceId: async () => 'src_1', run: task => task() });
+    useEffect(() => onPick(pick));
     return (
       <span className="ed-tools">
         <AutoPickOptions settings={pick.settings} canUndo={pick.canUndo} onChange={pick.change} onUndo={pick.undo} />
@@ -48,7 +50,7 @@ async function mount() {
   const host = document.createElement('div');
   document.body.append(host);
   const root = createRoot(host);
-  const render = (tool: PaintTool) => act(async () => root.render(<Harness tool={tool} />));
+  const render = (tool: PaintTool) => act(async () => root.render(<Harness tool={tool} onPick={report} />));
   await render('pick');
   unmount = async () => {
     await act(async () => root.unmount());
@@ -56,7 +58,7 @@ async function mount() {
   };
   const button = (label: string) =>
     [...host.querySelectorAll('button')].find(item => item.textContent === label || item.ariaLabel === label)!;
-  return { host, render, suggestMask, paint, forgetPaint, button, pick: () => pick };
+  return { host, render, suggestMask, paint, forgetPaint, button, pick: () => seen.at(-1)! };
 }
 const plain = { more: false, less: false };
 
