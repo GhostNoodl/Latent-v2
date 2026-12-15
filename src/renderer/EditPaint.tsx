@@ -5,8 +5,15 @@ export interface EditPaintHandle {
   clear: () => void;
   /** Opaque grayscale PNG at the picture's size: white = change, black = keep. Undefined when nothing is painted. */
   exportMask: () => Promise<Uint8Array | undefined>;
-  /** Adds the white part of a saved mask picture to the paint. */
-  addMask: (url: string) => Promise<void>;
+  /**
+   * Adds the white part of a saved mask picture to the paint. `replaceLast` swaps out the pick
+   * before it, and `remove` takes the area off the paint instead.
+   */
+  addMask: (url: string, options?: { replaceLast?: boolean; remove?: boolean }) => Promise<void>;
+  /** True while the last auto pick can still be swapped or undone. */
+  hasPick: () => boolean;
+  /** Puts the paint back to how it was before the last auto pick. */
+  undoPick: () => boolean;
   /** Swaps painted and unpainted parts. */
   invert: () => void;
 }
@@ -17,19 +24,49 @@ interface Props {
   /** Brush size in screen pixels. */
   brush: number;
   onPaintedChange: (painted: boolean) => void;
-  onPick: (x: number, y: number) => void;
+  /** A click in pick mode. `more` adds to the last pick (Shift), `less` cuts from it (Alt). */
+  onPick: (x: number, y: number, how: { more: boolean; less: boolean }) => void;
+  /** A box dragged in pick mode, in picture pixels. */
+  onPickBox?: (box: PickBox) => void;
+  /** The clicks and box behind the last pick, shown while the pick tool is on. */
+  marks?: PickMarks;
+}
+export interface PickBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+export interface PickMarks {
+  points: Array<{ x: number; y: number; label: 0 | 1 }>;
+  box?: PickBox;
 }
 
+function boxBetween(a: { x: number; y: number }, b: { x: number; y: number }): PickBox {
+  const x = Math.min(a.x, b.x);
+  const y = Math.min(a.y, b.y);
+  return { x, y, width: Math.max(1, Math.abs(a.x - b.x)), height: Math.max(1, Math.abs(a.y - b.y)) };
+}
+const percentBox = (box: PickBox, width: number, height: number) => ({
+  left: `${(box.x * 100) / width}%`,
+  top: `${(box.y * 100) / height}%`,
+  width: `${(box.width * 100) / width}%`,
+  height: `${(box.height * 100) / height}%`,
+});
 const accentOf = (element: Element) => getComputedStyle(element).getPropertyValue('--accent').trim() || '#c9a7ff';
 
 /** A see-through paint layer over the picture. It keeps its strokes at the picture's own size. */
 export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
-  { width, height, tool, brush, onPaintedChange, onPick },
+  { width, height, tool, brush, onPaintedChange, onPick, onPickBox, marks },
   ref,
 ) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const last = useRef<{ x: number; y: number }>(undefined);
   const painted = useRef(false);
+  /** The paint as it was before the last auto pick. Any other change to the paint drops it. */
+  const beforePick = useRef<HTMLCanvasElement>(undefined);
+  const dragStart = useRef<{ x: number; y: number; clientX: number; clientY: number }>(undefined);
+  const [dragBox, setDragBox] = useState<PickBox>();
   const [cursor, setCursor] = useState<{ x: number; y: number; ratio: number }>();
 
   const setPainted = useCallback(
@@ -48,9 +85,15 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
       scale: width / rect.width,
     };
   };
+  /** A whole pixel inside the picture, even when the pointer wandered past its edge. */
+  const inside = (at: { x: number; y: number }) => ({
+    x: Math.max(0, Math.min(width - 1, Math.round(at.x))),
+    y: Math.max(0, Math.min(height - 1, Math.round(at.y))),
+  });
   const stroke = (from: { x: number; y: number }, to: { x: number; y: number }, scale: number) => {
     const context = canvas.current?.getContext('2d');
     if (!context) return;
+    beforePick.current = undefined;
     context.save();
     context.globalCompositeOperation = tool === 'erase' ? 'destination-out' : 'source-over';
     context.strokeStyle = accentOf(canvas.current!);
@@ -70,6 +113,7 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
     ref,
     () => ({
       clear() {
+        beforePick.current = undefined;
         canvas.current?.getContext('2d')?.clearRect(0, 0, width, height);
         setPainted(false);
       },
@@ -119,6 +163,7 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
         const paint = canvas.current;
         const context = paint?.getContext('2d');
         if (!paint || !context) return;
+        beforePick.current = undefined;
         const flipped = document.createElement('canvas');
         flipped.width = width;
         flipped.height = height;
@@ -139,7 +184,16 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
         painted.current = !any;
         setPainted(any);
       },
-      async addMask(url: string) {
+      hasPick: () => Boolean(beforePick.current),
+      undoPick() {
+        const context = canvas.current?.getContext('2d');
+        if (!context || !beforePick.current) return false;
+        context.clearRect(0, 0, width, height);
+        context.drawImage(beforePick.current, 0, 0);
+        beforePick.current = undefined;
+        return true;
+      },
+      async addMask(url: string, options: { replaceLast?: boolean; remove?: boolean } = {}) {
         // Load the mask as a local blob: drawing the latent-asset:// URL straight in taints the
         // canvas, and reading its pixels then fails.
         const response = await fetch(url);
@@ -171,8 +225,23 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
           data.data[index + 3] = on ? 255 : 0;
         }
         context.putImageData(data, 0, 0);
-        canvas.current?.getContext('2d')?.drawImage(temp, 0, 0);
-        setPainted(true);
+        const target = canvas.current?.getContext('2d');
+        if (!target) return;
+        if (options.replaceLast && beforePick.current) {
+          target.clearRect(0, 0, width, height);
+          target.drawImage(beforePick.current, 0, 0);
+        } else {
+          const kept = document.createElement('canvas');
+          kept.width = width;
+          kept.height = height;
+          kept.getContext('2d')!.drawImage(canvas.current!, 0, 0);
+          beforePick.current = kept;
+        }
+        target.save();
+        target.globalCompositeOperation = options.remove ? 'destination-out' : 'source-over';
+        target.drawImage(temp, 0, 0);
+        target.restore();
+        if (!options.remove) setPainted(true);
       },
     }),
     [width, height, setPainted],
@@ -190,7 +259,8 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
           if (event.button !== 0) return;
           const at = point(event);
           if (tool === 'pick') {
-            onPick(Math.round(at.x), Math.round(at.y));
+            event.currentTarget.setPointerCapture(event.pointerId);
+            dragStart.current = { ...inside(at), clientX: event.clientX, clientY: event.clientY };
             return;
           }
           event.currentTarget.setPointerCapture(event.pointerId);
@@ -202,16 +272,54 @@ export const EditPaint = forwardRef<EditPaintHandle, Props>(function EditPaint(
           // In frame units, so the ring stays under the pointer when the picture is zoomed.
           const ratio = event.currentTarget.offsetWidth / Math.max(1, rect.width);
           setCursor({ x: (event.clientX - rect.left) * ratio, y: (event.clientY - rect.top) * ratio, ratio });
+          const from = dragStart.current;
+          if (from) {
+            // A real drag draws a box; a small wobble still counts as a click.
+            if (Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) >= 6)
+              setDragBox(boxBetween(from, inside(point(event))));
+            return;
+          }
           if (!last.current || !event.currentTarget.hasPointerCapture(event.pointerId)) return;
           const at = point(event);
           stroke(last.current, at, at.scale);
           last.current = at;
         }}
-        onPointerUp={() => {
+        onPointerUp={event => {
           last.current = undefined;
+          const from = dragStart.current;
+          if (!from) return;
+          dragStart.current = undefined;
+          setDragBox(undefined);
+          const to = inside(point(event));
+          const box = boxBetween(from, to);
+          const dragged = Math.hypot(event.clientX - from.clientX, event.clientY - from.clientY) >= 6;
+          if (dragged && onPickBox && box.width >= 4 && box.height >= 4) onPickBox(box);
+          else if (!dragged) onPick(from.x, from.y, { more: event.shiftKey, less: event.altKey });
+        }}
+        onPointerCancel={() => {
+          last.current = undefined;
+          dragStart.current = undefined;
+          setDragBox(undefined);
         }}
         onPointerLeave={() => setCursor(undefined)}
       />
+      {tool === 'pick' && (dragBox ?? marks?.box) && (
+        <span
+          className={`ed-pick-box ${dragBox ? 'is-dragging' : ''}`}
+          style={percentBox(dragBox ?? marks!.box!, width, height)}
+          aria-hidden="true"
+        />
+      )}
+      {tool === 'pick' &&
+        !dragBox &&
+        marks?.points.map((mark, index) => (
+          <span
+            key={index}
+            className={`ed-pick-dot ${mark.label ? '' : 'is-less'}`}
+            style={{ left: `${((mark.x + 0.5) * 100) / width}%`, top: `${((mark.y + 0.5) * 100) / height}%` }}
+            aria-hidden="true"
+          />
+        ))}
       {cursor && tool !== 'pick' && (
         <span
           className="ed-brush"

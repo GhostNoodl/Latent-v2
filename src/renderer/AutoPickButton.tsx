@@ -3,6 +3,7 @@ import { Download, LoaderCircle, MousePointerClick, RotateCcw } from 'lucide-rea
 import type { SegmentationStatus } from '../shared/segmentation-types';
 import { actionErrorMessage } from '../shared/action-error';
 import { Popover } from './EditPopover';
+import { AUTO_PICK_TIP } from './AutoPickOptions';
 
 /** States where a click on the picture can go straight to the worker (it starts itself). */
 export function autoPickReady(status?: SegmentationStatus) {
@@ -52,7 +53,7 @@ export function AutoPickButton({
       <button
         type="button"
         className={active && ready ? 'on' : ''}
-        title={ready ? 'Auto pick: click a thing to paint it' : 'Auto pick: set it up'}
+        title={ready ? AUTO_PICK_TIP : 'Auto pick: set it up'}
         aria-label="Auto pick"
         aria-pressed={active && ready}
         onClick={() => {
