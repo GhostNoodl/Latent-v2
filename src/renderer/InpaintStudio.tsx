@@ -43,6 +43,7 @@ import { CompareImage } from './CompareImage';
 import { EditPaint, type EditPaintHandle, type PaintTool } from './EditPaint';
 import { Popover } from './EditPopover';
 import { AutoPickButton } from './AutoPickButton';
+import { AUTO_PICK_HINT, AutoPickOptions, useAutoPick } from './AutoPickOptions';
 import { Notice } from './ui';
 import { ModelArtwork, ModelPicker, modelDisplayName } from './ModelPicker';
 import './edit-page.css';
@@ -76,7 +77,6 @@ interface StudioState {
 }
 const STORE_KEY = 'latent.inpaint-studio';
 const sourceUrl = (id: string) => `latent-asset://source/${encodeURIComponent(id)}`;
-const maskUrl = (id: string) => `latent-asset://mask/${encodeURIComponent(id)}`;
 
 function fromCreate(draft: GenerationDraft): StudioState {
   return {
@@ -289,13 +289,12 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
       : undefined
     : undefined;
 
-  async function pickArea(x: number, y: number) {
-    if (!source) return;
-    await action('pick', async () => {
-      const result = await window.latent.suggestMask({ sourceId: source.id, points: [{ x, y, label: 1 }] });
-      await paint.current?.addMask(maskUrl(result.mask.id));
-    });
-  }
+  const pick = useAutoPick({
+    paint,
+    tool,
+    sourceId: async () => source?.id,
+    run: task => action('pick', task),
+  });
   async function keepGoing(record: GenerationRecord) {
     await startFrom(() => window.latent.useOutputAsSource(record.id));
   }
@@ -476,18 +475,27 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
               busy={Boolean(pending.pick)}
               onPick={pickTool}
             />
-            <label className="ed-size">
-              Brush
-              <input
-                type="range"
-                min={8}
-                max={180}
-                value={brush}
-                onChange={event => setBrush(Number(event.target.value))}
-                aria-label="Brush size"
+            {tool === 'pick' ? (
+              <AutoPickOptions
+                settings={pick.settings}
+                canUndo={pick.canUndo}
+                onChange={pick.change}
+                onUndo={pick.undo}
               />
-              <span>{brush}</span>
-            </label>
+            ) : (
+              <label className="ed-size">
+                Brush
+                <input
+                  type="range"
+                  min={8}
+                  max={180}
+                  value={brush}
+                  onChange={event => setBrush(Number(event.target.value))}
+                  aria-label="Brush size"
+                />
+                <span>{brush}</span>
+              </label>
+            )}
             <button
               type="button"
               title="Swap painted and unpainted"
@@ -509,7 +517,9 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
       )}
       {source && !shown && (
         <span className="ed-hint">
-          {painted ? (
+          {tool === 'pick' ? (
+            AUTO_PICK_HINT
+          ) : painted ? (
             <>
               Only the <b>painted part</b> gets redrawn with your model.
             </>
@@ -637,7 +647,9 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
                 tool={tool}
                 brush={brush}
                 onPaintedChange={setPainted}
-                onPick={(x, y) => void pickArea(x, y)}
+                onPick={pick.click}
+                onPickBox={pick.box}
+                marks={pick.marks}
               />
             </div>
           </div>

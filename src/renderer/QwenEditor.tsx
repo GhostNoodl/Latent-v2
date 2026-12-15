@@ -53,6 +53,7 @@ import { actionErrorMessage as errorMessage } from '../shared/action-error';
 import { qwenConversationJobs } from './queue-view';
 import { EditPaint, type EditPaintHandle, type PaintTool } from './EditPaint';
 import { Popover } from './EditPopover';
+import { AUTO_PICK_HINT, AutoPickOptions, useAutoPick } from './AutoPickOptions';
 import { AutoPickButton } from './AutoPickButton';
 import './qwen-editor.css';
 import './edit-page.css';
@@ -74,7 +75,6 @@ export interface QwenEditorProps {
 
 const emptyStore = (): QwenConversationStore => ({ schemaVersion: 1, conversations: [] });
 const sourceUrl = (id: string) => `latent-asset://source/${encodeURIComponent(id)}`;
-const maskUrl = (id: string) => `latent-asset://mask/${encodeURIComponent(id)}`;
 
 const QUALITY: Array<{ profile: QwenEditProfile; label: string; detail: string }> = [
   { profile: 'fast', label: 'Fast', detail: '4 steps' },
@@ -813,15 +813,15 @@ export function QwenEditor({
       : undefined;
     return { asset, parent };
   }
-  async function pickArea(x: number, y: number) {
-    const latest = getDraft();
-    if (!latest) return;
-    await action('pick', async () => {
-      const { asset } = await inputSource(latest);
-      const result = await window.latent.suggestMask({ sourceId: asset.id, points: [{ x, y, label: 1 }] });
-      await paint.current?.addMask(maskUrl(result.mask.id));
-    });
-  }
+  const pick = useAutoPick({
+    paint,
+    tool,
+    sourceId: async () => {
+      const latest = getDraft();
+      return latest ? (await inputSource(latest)).asset.id : undefined;
+    },
+    run: task => action('pick', task),
+  });
   async function tidyUp() {
     const latest = getDraft();
     if (!latest?.instruction.trim()) {
@@ -1321,18 +1321,27 @@ export function QwenEditor({
                 busy={Boolean(pending.pick)}
                 onPick={pickTool}
               />
-              <label className="ed-size">
-                Brush
-                <input
-                  type="range"
-                  min={8}
-                  max={180}
-                  value={brush}
-                  onChange={event => setBrush(Number(event.target.value))}
-                  aria-label="Brush size"
+              {tool === 'pick' ? (
+                <AutoPickOptions
+                  settings={pick.settings}
+                  canUndo={pick.canUndo}
+                  onChange={pick.change}
+                  onUndo={pick.undo}
                 />
-                <span>{brush}</span>
-              </label>
+              ) : (
+                <label className="ed-size">
+                  Brush
+                  <input
+                    type="range"
+                    min={8}
+                    max={180}
+                    value={brush}
+                    onChange={event => setBrush(Number(event.target.value))}
+                    aria-label="Brush size"
+                  />
+                  <span>{brush}</span>
+                </label>
+              )}
               <button
                 type="button"
                 title="Clear the paint"
@@ -1345,7 +1354,9 @@ export function QwenEditor({
           )}
           {mode === 'area' && !empty && (
             <span className="ed-hint">
-              {painted ? (
+              {tool === 'pick' ? (
+                AUTO_PICK_HINT
+              ) : painted ? (
                 <>
                   Only the <b>painted part</b> changes. The rest stays the same.
                 </>
@@ -1489,7 +1500,9 @@ export function QwenEditor({
                 tool={tool}
                 brush={brush}
                 onPaintedChange={setPainted}
-                onPick={(x, y) => void pickArea(x, y)}
+                onPick={pick.click}
+                onPickBox={pick.box}
+                marks={pick.marks}
               />
             )}
           </div>

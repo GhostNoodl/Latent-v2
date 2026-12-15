@@ -53,6 +53,8 @@ const requestSchema = z
       })
       .strict()
       .optional(),
+    level: z.enum(['small', 'medium', 'large']).optional(),
+    grow: z.number().int().min(-64).max(64).optional(),
   })
   .strict()
   .refine(value => value.points.length || value.box, 'Add a point or rectangle.');

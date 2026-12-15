@@ -3,7 +3,12 @@ export interface SegmentationRequest {
   sourceId: string;
   points: Array<{ x: number; y: number; label: 0 | 1 }>;
   box?: { x: number; y: number; width: number; height: number };
+  /** Which size of the pick to keep. Left out, the worker keeps the one it trusts most. */
+  level?: AutoPickLevel;
+  /** Pixels to widen (positive) or tighten (negative) the edge by, up to 64 either way. */
+  grow?: number;
 }
+export type AutoPickLevel = 'small' | 'medium' | 'large';
 export interface SegmentationStatus {
   state: 'not-installed' | 'installing' | 'stopped' | 'starting' | 'ready' | 'segmenting' | 'error';
   /** Publication marker/model presence; startup still verifies code and dependencies. */

@@ -1928,6 +1928,14 @@
       "to": "tests/auto-pick-button.test.tsx"
     },
     {
+      "from": "src/renderer/AutoPickOptions.tsx",
+      "to": "src/renderer/AutoPickOptions.tsx"
+    },
+    {
+      "from": "tests/auto-pick-options.test.tsx",
+      "to": "tests/auto-pick-options.test.tsx"
+    },
+    {
       "from": "src/renderer/WeightBox.tsx",
       "to": "src/renderer/WeightBox.tsx"
     },

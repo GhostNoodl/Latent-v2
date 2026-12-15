@@ -118,6 +118,12 @@ for line in sys.stdin:
             coordinate(box["x"], width); coordinate(box["y"], height)
             if box["width"] < 1 or box["height"] < 1 or box["x"] + box["width"] > width or box["y"] + box["height"] > height:
                 raise ValueError("The selection rectangle is outside the source.")
+        level = message.get("level")
+        if level not in (None, "small", "medium", "large"):
+            raise ValueError("Unknown pick size.")
+        grow = message.get("grow", 0)
+        if isinstance(grow, bool) or not isinstance(grow, int) or abs(grow) > 64:
+            raise ValueError("The edge change must be a whole number from -64 to 64.")
         start = time.perf_counter()
         cache_hit = cached_hash == message["sourceSha256"]
         with torch.inference_mode():
@@ -130,10 +136,39 @@ for line in sys.stdin:
                 point_coords=np.asarray([[point["x"], point["y"]] for point in points], dtype=np.float32) if points else None,
                 point_labels=np.asarray([point["label"] for point in points], dtype=np.int32) if points else None,
                 box=np.asarray([box["x"], box["y"], box["x"] + box["width"], box["y"] + box["height"]], dtype=np.float32) if box else None,
-                multimask_output=len(points) == 1 and not box,
+                multimask_output=bool(level) or (len(points) == 1 and not box),
             )
-        index = int(np.argmax(scores)); mask = masks[index]
-        satisfied = all(bool(mask[min(height - 1, int(point["y"])), min(width - 1, int(point["x"]))]) == bool(point["label"]) for point in points)
+        def satisfies(candidate):
+            return all(bool(candidate[min(height - 1, int(point["y"])), min(width - 1, int(point["x"]))]) == bool(point["label"]) for point in points)
+        if level:
+            # SAM offers three sizes of the same pick. Keep the ones that respect every click, smallest first.
+            usable = [item for item in range(len(masks)) if masks[item].any() and satisfies(masks[item])] or [item for item in range(len(masks)) if masks[item].any()] or [0]
+            usable.sort(key=lambda item: int(masks[item].sum()))
+            index = usable[{"small": 0, "medium": (len(usable) - 1) // 2, "large": len(usable) - 1}[level]]
+        else:
+            index = int(np.argmax(scores))
+        mask = masks[index]
+        satisfied = satisfies(mask)
+        if grow:
+            # Widen (or tighten) the edge. Half the distance as a square and half as a diamond keeps corners round,
+            # and only the patch around the pick is worked on, so small picks stay quick.
+            reach = abs(grow)
+            flipped = mask if grow > 0 else ~mask
+            rows = np.flatnonzero(mask.any(axis=1)); columns = np.flatnonzero(mask.any(axis=0))
+            if rows.size:
+                margin = reach + 1
+                top, bottom = max(0, int(rows[0]) - margin), min(height, int(rows[-1]) + 1 + margin)
+                left, right = max(0, int(columns[0]) - margin), min(width, int(columns[-1]) + 1 + margin)
+                pool = torch.nn.functional.max_pool2d
+                plane = torch.from_numpy(flipped[top:bottom, left:right]).float()[None, None]
+                square = reach // 2
+                if square:
+                    plane = pool(pool(plane, (1, 2 * square + 1), 1, (0, square)), (2 * square + 1, 1), 1, (square, 0))
+                for _ in range(reach - square):
+                    plane = torch.maximum(pool(plane, (1, 3), 1, (0, 1)), pool(plane, (3, 1), 1, (1, 0)))
+                spread = (plane[0, 0] > 0.5).numpy()
+                mask = mask.copy()
+                mask[top:bottom, left:right] = spread if grow > 0 else ~spread
         output = io.BytesIO()
         Image.fromarray(mask.astype(np.uint8) * 255).save(output, format="PNG")
         emit({"type": "result", "id": request_id, "png": base64.b64encode(output.getvalue()).decode("ascii"), "width": width, "height": height,
