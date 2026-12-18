@@ -1701,7 +1701,9 @@ else {
         }
       }
       try {
-        await backendActivity?.assertNoForeignWork('close the studio');
+        // An engine that has not finished starting cannot hold anyone's work yet,
+        // so closing stops the launch instead of waiting for it to finish.
+        if (!backend?.isStartingUp()) await backendActivity?.assertNoForeignWork('close the studio');
       } catch (error) {
         try {
           if (window && !window.isDestroyed()) {
@@ -1727,6 +1729,9 @@ else {
         return;
       }
       closing = true;
+      // Nothing can cancel the close from here, so the window leaves right away
+      // while the engine and saved files finish shutting down.
+      if (window && !window.isDestroyed()) window.hide();
       if (appUpdateTimer) clearInterval(appUpdateTimer);
       backendActivity?.dispose();
       if (broadcastTimer) clearTimeout(broadcastTimer);

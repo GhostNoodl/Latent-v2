@@ -6,6 +6,7 @@ import '@fontsource-variable/geist';
 import './styles.css';
 import './usability.css';
 import './darkroom.css';
+import './small-window.css';
 
 createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

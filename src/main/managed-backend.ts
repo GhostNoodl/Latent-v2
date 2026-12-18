@@ -158,6 +158,11 @@ export class ManagedBackend {
     return this.startPromise ?? Promise.resolve();
   }
 
+  /** True from the moment a launch begins until the engine answers or gives up. */
+  isStartingUp(): boolean {
+    return Boolean(this.startPromise);
+  }
+
   stop(): Promise<void> {
     if (this.stopPromise) return this.stopPromise;
     this.stopPromise = this.stopOwnedProcesses().finally(() => {
