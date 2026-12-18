@@ -1,3 +1,4 @@
+import { SaveCopyButton } from './SaveCopyButton';
 import { droppedImage, imageDropProps, sourceFromDrop, startRecordDrag, type DroppedImage } from './image-drag';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -1367,6 +1368,7 @@ export function QwenEditor({
           )}
           {mode === 'whole' && !empty && !creating && <span className="ed-hint">The whole picture gets redrawn.</span>}
           <span className="ed-spacer" />
+          {inputRecord && !livePreview && <SaveCopyButton key={inputRecord.id} recordId={inputRecord.id} />}
           {beforeUrl && (
             <span className="ed-seg" role="group" aria-label="Compare">
               <button type="button" aria-pressed={view === 'after'} onClick={() => setView('after')}>

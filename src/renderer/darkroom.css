@@ -4109,3 +4109,56 @@ body:has(.studio) {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* Edit tool picker: asked when you press Edit on a picture. */
+.edit-chooser {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.edit-chooser > img {
+  grid-column: 1 / -1;
+  justify-self: center;
+  max-height: 150px;
+  max-width: 100%;
+  border-radius: 8px;
+  object-fit: contain;
+}
+.edit-chooser > button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 6px;
+  padding: 16px;
+  text-align: left;
+  background: var(--inset);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--text);
+  cursor: pointer;
+}
+.edit-chooser > button:hover,
+.edit-chooser > button:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+.edit-chooser > button > svg {
+  color: var(--accent);
+}
+.edit-chooser > button > strong {
+  font-size: 15px;
+}
+.edit-chooser > button > small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.edit-chooser > button > em {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  font-style: normal;
+  font-size: 11px;
+  color: var(--muted);
+}

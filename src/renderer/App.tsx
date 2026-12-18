@@ -3,6 +3,8 @@ import { savedSources } from '../shared/source-types';
 import { PausedCard, PauseSetup } from './PauseTweak';
 import { finishDraft, splitBlockedReason } from '../shared/split-sampling';
 import { carriesImage, droppedImage, type DroppedImage } from './image-drag';
+import { EditToolChooser, type EditTool } from './EditToolChooser';
+import { thumbnailUrl } from './thumbnail-url';
 import { SetupActivityPanel } from './SetupActivityPanel';
 import { ErrorBoundary } from './ErrorBoundary';
 import { enhanceMaxSide, usesExtraVram } from '../shared/vram';
@@ -326,6 +328,19 @@ export default function App() {
     if (value.record.qwenEdit) setQwenEditorState({ ...value, key: Date.now() });
     else setEditDrop({ kind: 'record', record: value.record });
     setPage('qwen');
+  };
+  /** A picture waiting on the question "edit with which tool?". */
+  const [editChoice, setEditChoice] = useState<GenerationRecord>();
+  const editWith = (tool: EditTool) => {
+    const record = editChoice;
+    setEditChoice(undefined);
+    if (!record) return;
+    setEditTool(tool);
+    if (tool === 'qwen') setQwenEditor({ record });
+    else {
+      setEditDrop({ kind: 'record', record });
+      setPage('qwen');
+    }
   };
   useEffect(() => {
     if (!notice || notice.error || previousDraft) return;
@@ -2589,11 +2604,7 @@ export default function App() {
                           {busy['enhance-image'] ? 'Queueing...' : enhancementActionLabel(selected, enhanceMax)}
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        className="qwen-preview-action"
-                        onClick={() => setQwenEditor({ record: selected })}
-                      >
+                      <button type="button" className="qwen-preview-action" onClick={() => setEditChoice(selected)}>
                         <WandSparkles size={14} />
                         Edit
                       </button>
@@ -2749,7 +2760,7 @@ export default function App() {
                     onVariation={variation}
                     onEnhance={enhanceImage}
                     enhanceMax={enhanceMax}
-                    onEdit={record => setQwenEditor({ record })}
+                    onEdit={record => setEditChoice(record)}
                     onVideo={openInVideo}
                     onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
                     onCharacter={canCopyCharacter ? copyCharacter : undefined}
@@ -2774,7 +2785,7 @@ export default function App() {
                   onVariation={variation}
                   onEnhance={enhanceImage}
                   enhanceMax={enhanceMax}
-                  onEdit={record => setQwenEditor({ record })}
+                  onEdit={record => setEditChoice(record)}
                   onVideo={openInVideo}
                   onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
                   onCharacter={canCopyCharacter ? copyCharacter : undefined}
@@ -2798,7 +2809,7 @@ export default function App() {
                       setPage('create');
                     }}
                     onOpen={selectImage}
-                    onEdit={record => setQwenEditor({ record })}
+                    onEdit={record => setEditChoice(record)}
                     onVideo={openInVideo}
                   />
                 )}
@@ -2983,7 +2994,7 @@ export default function App() {
             onVariation: variation,
             onEnhance: enhanceImage,
             enhanceMax,
-            onEdit: record => setQwenEditor({ record }),
+            onEdit: record => setEditChoice(record),
             onVideo: openInVideo,
             onStyle: canUseAsStyle ? record => pickAsStyle(record) : undefined,
             onCharacter: canCopyCharacter ? copyCharacter : undefined,
@@ -3267,6 +3278,14 @@ export default function App() {
           }}
         />
       )}
+      {editChoice && (
+        <EditToolChooser
+          last={editTool}
+          thumbnail={editChoice.imageUrl ? thumbnailUrl(editChoice.imageUrl) : undefined}
+          onChoose={editWith}
+          onClose={() => setEditChoice(undefined)}
+        />
+      )}
       {faceEditor && (
         <FaceDetailerEditor
           previewRevision={previewSelectionRevision.current}
@@ -3420,7 +3439,7 @@ export default function App() {
           onModels={() => setPage('models')}
           onSettings={() => setPage('settings')}
           onCreate={() => setPage('create')}
-          onEdit={() => setQwenEditor({ record: selected })}
+          onEdit={() => setEditChoice(selected)}
           onVideo={() => setPage('video')}
         />
       )}

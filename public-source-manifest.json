@@ -1928,6 +1928,18 @@
       "to": "tests/auto-pick-button.test.tsx"
     },
     {
+      "from": "src/renderer/EditToolChooser.tsx",
+      "to": "src/renderer/EditToolChooser.tsx"
+    },
+    {
+      "from": "src/renderer/SaveCopyButton.tsx",
+      "to": "src/renderer/SaveCopyButton.tsx"
+    },
+    {
+      "from": "tests/edit-tool-chooser.test.tsx",
+      "to": "tests/edit-tool-chooser.test.tsx"
+    },
+    {
       "from": "src/renderer/AutoPickOptions.tsx",
       "to": "src/renderer/AutoPickOptions.tsx"
     },
