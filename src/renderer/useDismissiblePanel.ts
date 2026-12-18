@@ -4,7 +4,8 @@ export function useDismissiblePanel(open: boolean, onClose: () => void, inside: 
   useEffect(() => {
     if (!open) return;
     const pointer = (event: PointerEvent) => {
-      if (event.target instanceof Element && !event.target.closest(inside)) onClose();
+      // Tag suggestions float outside the panel, but picking one is still a click inside it.
+      if (event.target instanceof Element && !event.target.closest(`${inside}, .tag-suggestions`)) onClose();
     };
     const key = (event: KeyboardEvent) => {
       if (

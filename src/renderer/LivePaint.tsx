@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { Brush, Eraser, ImageIcon, Pause, Play, Shuffle, Star, Trash2, Undo2, X } from 'lucide-react';
 import type { AppSnapshot, GenerationDraft, GenerationRecord } from '../shared/types';
+import { TagPrompt } from './TagPrompt';
 
 /** Live results run short so each change comes back in a few seconds. */
 export const LIVE_MAX_STEPS = 10;
@@ -378,13 +379,14 @@ export function LivePaint({
         </p>
       )}
       <footer className="live-bottom">
-        <textarea
+        <TagPrompt
+          bare
           rows={2}
           value={prompt}
           aria-label="Prompt"
           placeholder="Describe the picture"
-          onChange={event => {
-            setPrompt(event.target.value);
+          onChange={next => {
+            setPrompt(next);
             schedule(700);
           }}
         />

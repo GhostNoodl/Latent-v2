@@ -2,6 +2,7 @@ import { useCallback, useRef, useState, type CSSProperties } from 'react';
 import { Pencil, Plus, Puzzle, Trash2 } from 'lucide-react';
 import type { AppSettings } from '../shared/types';
 import { useDismissiblePanel } from './useDismissiblePanel';
+import { TagPrompt } from './TagPrompt';
 
 export type PromptSnippet = NonNullable<AppSettings['promptSnippets']>[number];
 export const SNIPPET_LIMIT = 200;
@@ -159,14 +160,15 @@ export function PromptSnippets({
                   }
                 }}
               />
-              <textarea
+              <TagPrompt
+                bare
                 aria-label="Snippet tags"
                 placeholder="masterpiece, best quality, soft light"
                 rows={3}
                 maxLength={4000}
                 autoFocus
                 value={form.text}
-                onChange={event => setForm({ ...form, text: event.target.value })}
+                onChange={text => setForm({ ...form, text })}
                 onKeyDown={event => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault();

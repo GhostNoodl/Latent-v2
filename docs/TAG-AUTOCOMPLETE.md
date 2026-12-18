@@ -1,8 +1,10 @@
 # Offline tag autocomplete
 
 The Create tab's positive and negative prompts suggest tags after two characters.
-Choose e621, Danbooru, both (default), or Off beneath either field. This preference
-is shared between the two fields and retained on this device.
+So do the other tag-style prompt boxes: each character's prompt and avoid box,
+Inpaint, Live paint, Pause and tweak, and the snippet editor. Choose e621, Danbooru,
+both (default), or Off next to the Create prompt. This preference is shared by
+every box and retained on this device.
 
 Arrow keys select a result; Tab or Enter inserts it; Escape dismisses suggestions.
 Clicking a result also inserts it. Ctrl+Enter keeps its generation shortcut.

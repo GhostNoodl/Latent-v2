@@ -3,6 +3,7 @@ import { useRef, useState } from 'react';
 import { defaultPauseStep, pausedDraft } from '../shared/split-sampling';
 import type { GenerationDraft, GenerationRecord } from '../shared/types';
 import { cfgInputProps } from './cfg-input';
+import { TagPrompt } from './TagPrompt';
 
 /** Dock button: generate, but stop partway so the prompt can change before it finishes. */
 export function PauseSetup({
@@ -86,19 +87,14 @@ export function PausedCard({
         <span className="muted">Change anything here, then finish.</span>
       </div>
       <div className="paused-fields">
-        <textarea
-          rows={2}
-          aria-label="Prompt"
-          placeholder="Prompt"
-          value={prompt}
-          onChange={event => setPrompt(event.target.value)}
-        />
-        <textarea
+        <TagPrompt bare rows={2} aria-label="Prompt" placeholder="Prompt" value={prompt} onChange={setPrompt} />
+        <TagPrompt
+          bare
           rows={2}
           aria-label="Negative prompt"
           placeholder="Negative prompt"
           value={negativePrompt}
-          onChange={event => setNegativePrompt(event.target.value)}
+          onChange={setNegativePrompt}
         />
         <label className="paused-cfg">
           <span>CFG</span>
