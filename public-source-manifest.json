@@ -1952,6 +1952,10 @@
       "to": "tests/auto-pick-options.test.tsx"
     },
     {
+      "from": "src/renderer/small-window.css",
+      "to": "src/renderer/small-window.css"
+    },
+    {
       "from": "src/renderer/WeightBox.tsx",
       "to": "src/renderer/WeightBox.tsx"
     },

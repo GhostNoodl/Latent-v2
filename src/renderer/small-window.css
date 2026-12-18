@@ -1,0 +1,159 @@
+/* Small windows: nothing overlaps or gets cut off when Latent is not maximized.
+   Loaded last, so these rules settle how each page gives up space. */
+
+/* Page header: one row that keeps its own height. The description is the first thing to go. */
+.studio .page-top {
+  flex: none;
+  flex-wrap: nowrap;
+}
+.studio .page-top-title {
+  flex: 0 1 auto;
+  white-space: nowrap;
+}
+.studio .page-top-title h1 {
+  flex: none;
+}
+.studio .page-top-title p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.studio .page-top :is(.page-tabs, .ed-tool-switch, .page-top-actions) {
+  flex: none;
+}
+.studio .page-top :is(.page-tabs, .ed-tool-switch, .page-top-actions) button {
+  white-space: nowrap;
+}
+.studio .page-top-slot {
+  flex: 0 1 auto;
+}
+@media (max-width: 1240px) {
+  .studio .page-top {
+    gap: 10px;
+  }
+  .studio .page-top-title p {
+    display: none;
+  }
+}
+
+/* Library: search drops under the collection picker before anything collides. */
+@media (max-width: 1240px) {
+  .studio .library-history {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 10px;
+  }
+  .studio .library-history > .search-field {
+    grid-column: 1 / -1;
+    grid-row: 2;
+    max-width: none;
+  }
+  .studio .library-history > .history-heading {
+    grid-column: 2;
+  }
+  .studio .library-history .library-filters {
+    margin-top: 10px;
+  }
+}
+.studio .library-history .collection-toolbar {
+  min-width: 0;
+}
+.studio .library-history .collection-toolbar > select {
+  flex: 0 1 200px;
+  min-width: 120px;
+}
+.studio .library-history :is(.collection-toolbar, .library-filters, .history-pager) button {
+  white-space: nowrap;
+}
+
+/* Create: the prompt toolbar folds onto a second line when the dock is narrow
+   instead of spilling into the Negative box. */
+.studio .workspace .prompt-workspace .label-row {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+@media (max-width: 1500px) {
+  /* Icons only here, like the buttons beside them. Names stay on hover. */
+  .studio
+    .workspace
+    .prompt-workspace
+    > section
+    .label-row
+    :is(.saved-prompts, .prompt-snippets)
+    > .text-button.text-button {
+    font-size: 0;
+    gap: 0;
+    padding: 0 6px;
+  }
+}
+@media (max-width: 1300px) {
+  /* Tightest fit: the tag list picker shares the first line with the label, the buttons take the second. */
+  .studio .workspace .prompt-workspace > section:first-child .label-row .tag-source-picker {
+    flex: 1 1 calc(100% - 70px);
+    min-width: 0;
+  }
+  .studio .workspace .prompt-workspace .label-row .tag-source-picker select {
+    flex: 0 1 148px;
+    min-width: 90px;
+    text-overflow: ellipsis;
+  }
+  .studio .workspace .prompt-workspace > section:first-child .label-row > .text-button:last-child {
+    margin-left: auto;
+  }
+}
+.studio .workspace .generate-area :is(button, .generate) {
+  white-space: nowrap;
+}
+
+/* Edit: the options under the text box wrap, and the Go button keeps its place on the right. */
+.studio .main-edit .ed-run {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+.studio .main-edit .ed-run > * {
+  flex: none;
+}
+.studio .main-edit .ed-go {
+  flex: 1 1 auto;
+  justify-content: flex-end;
+}
+.studio .main-edit .ed-go small {
+  min-width: 12ch;
+  flex: 0 1 auto;
+}
+@media (max-height: 800px) {
+  /* Short windows: one row of recent pictures, so the Import button stays in view. */
+  .studio .main-edit .ed-empty {
+    padding: 10px 20px;
+    gap: 6px;
+  }
+  .studio .main-edit .ed-recent {
+    max-height: 64px;
+    overflow: hidden;
+  }
+}
+@media (max-width: 1300px) {
+  /* Inpaint: the helper buttons sit under the words instead of squeezing them into a sliver. */
+  .studio .main-edit .ip-write .ed-text textarea {
+    min-height: 88px;
+    padding-right: 13px;
+    padding-bottom: 40px;
+  }
+  .studio .main-edit .ip-assist {
+    top: auto;
+    bottom: 8px;
+  }
+}
+@media (max-width: 1180px) {
+  .studio .main-edit .ed {
+    grid-template-columns: minmax(0, 1fr) 264px;
+  }
+}
+
+/* Video: the main button stays on one line, and long file paths wrap inside their box. */
+.studio .main-video .vp-go {
+  padding: 0 12px;
+  white-space: nowrap;
+}
+.studio .main-video .vp-setup-files .inline-path {
+  overflow-wrap: anywhere;
+}
