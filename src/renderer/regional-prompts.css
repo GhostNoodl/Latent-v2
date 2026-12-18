@@ -312,8 +312,10 @@
   padding: 6px 8px;
   font-size: 12px;
 }
-.studio .characters input.character-avoid {
+.studio .characters .character-card textarea.character-avoid {
+  resize: none;
   min-height: 0;
+  field-sizing: content;
   padding: 5px 8px;
   font-size: 12px;
 }

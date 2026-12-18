@@ -5,6 +5,10 @@
 .tag-prompt textarea {
   width: 100%;
 }
+/* The box stands in for a plain text box, so its wrapper must not change the layout around it. */
+.tag-prompt.tag-prompt-bare {
+  display: contents;
+}
 /* Chips can wrap independently without bottom-aligning the opposite prompt. */
 .studio .workspace .prompt-workspace .tag-prompt {
   align-self: start;
@@ -31,7 +35,8 @@
 }
 .tag-suggestions {
   position: fixed;
-  z-index: 40;
+  /* Above every panel a prompt box can sit in, such as Live paint and the snippet form. */
+  z-index: 110;
   background: var(--panel, #24212c);
   border: 1px solid var(--border, #494052);
   border-radius: 8px;

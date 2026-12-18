@@ -68,11 +68,17 @@ export function TagPrompt({
   wildcards,
   wildcardSelections,
   onWildcardSelections,
-  sourcePicker = true,
+  bare = false,
+  sourcePicker = !bare,
   ...props
 }: Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, 'value' | 'onChange'> & {
   value: string;
   onChange: (value: string) => void;
+  /**
+   * For prompt boxes outside Create's main prompt: the wrapper takes no space of its own,
+   * so the box keeps the layout and styles of the plain text box it replaces.
+   */
+  bare?: boolean;
   /** Off when the page shows its own TagSourcePicker. */
   sourcePicker?: boolean;
   wildcards?: Record<string, string[]>;
@@ -186,7 +192,7 @@ export function TagPrompt({
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
-      const rect = textarea.current!.parentElement!.getBoundingClientRect();
+      const rect = (bare ? textarea.current! : textarea.current!.parentElement!).getBoundingClientRect();
       const width = Math.min(rect.width, window.innerWidth - 16);
       const below = window.innerHeight - rect.bottom - 12;
       const above = below < 180 && rect.top > below;
@@ -206,7 +212,7 @@ export function TagPrompt({
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open]);
+  }, [open, bare]);
   function syncSelection() {
     const element = textarea.current;
     if (element) setSelection({ start: element.selectionStart, end: element.selectionEnd });
@@ -234,7 +240,7 @@ export function TagPrompt({
     });
   }
   return (
-    <div className="tag-prompt">
+    <div className={bare ? 'tag-prompt tag-prompt-bare' : 'tag-prompt'}>
       <textarea
         {...props}
         ref={textarea}
@@ -392,7 +398,7 @@ export function TagPrompt({
           </button>
         </Modal>
       )}
-      {(sourcePicker || error) && (
+      {(sourcePicker || (error && !bare)) && (
         <div className="tag-prompt-tools">
           {sourcePicker && <TagSourcePicker />}
           {error && <span role="status">Tag lookup unavailable; you can still type.</span>}

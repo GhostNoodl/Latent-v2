@@ -1404,6 +1404,10 @@
       "to": "tests/wildcard-mixer.test.tsx"
     },
     {
+      "from": "tests/random-wildcard-tag-boxes.test.tsx",
+      "to": "tests/random-wildcard-tag-boxes.test.tsx"
+    },
+    {
       "from": "src/main/setup-activity.ts",
       "to": "src/main/setup-activity.ts"
     },
@@ -1926,6 +1930,18 @@
     {
       "from": "tests/auto-pick-button.test.tsx",
       "to": "tests/auto-pick-button.test.tsx"
+    },
+    {
+      "from": "src/renderer/EditToolChooser.tsx",
+      "to": "src/renderer/EditToolChooser.tsx"
+    },
+    {
+      "from": "src/renderer/SaveCopyButton.tsx",
+      "to": "src/renderer/SaveCopyButton.tsx"
+    },
+    {
+      "from": "tests/edit-tool-chooser.test.tsx",
+      "to": "tests/edit-tool-chooser.test.tsx"
     },
     {
       "from": "src/renderer/AutoPickOptions.tsx",

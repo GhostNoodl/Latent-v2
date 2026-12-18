@@ -27,7 +27,7 @@
   outline: none;
   border-color: var(--accent);
 }
-.studio .ip-write textarea + textarea {
+.studio .ip-write textarea.ip-avoid {
   font-size: 13px;
 }
 .studio .ip-run {

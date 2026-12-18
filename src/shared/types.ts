@@ -579,6 +579,8 @@ export interface LatentAPI {
   /** Puts the image file itself on the clipboard, so it pastes as a file (Windows). */
   copyOutputFile(id: string): Promise<void>;
   revealOutput(id: string): Promise<void>;
+  /** Asks where, then saves a copy of the picture there. False when the dialog was closed. */
+  exportOutput(id: string): Promise<boolean>;
   openOutput(id: string): Promise<void>;
   /** Moves saved images to the Recycle Bin; restoring them there brings them back. */
   /** Hides the pictures now and moves them to the Recycle Bin a few seconds later. */

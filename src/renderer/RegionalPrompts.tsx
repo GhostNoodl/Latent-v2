@@ -39,6 +39,7 @@ import {
 import { regionalMaskGeometry } from '../shared/regional-prompt-workflow';
 import { Field, Modal, Notice } from './ui';
 import './regional-prompts.css';
+import { TagPrompt } from './TagPrompt';
 
 export interface RegionalPromptsProps {
   value?: RegionalPromptSettings;
@@ -612,20 +613,22 @@ export function RegionalPrompts({
                   label="Prompt"
                   hint="Literal text. Wildcards and {choices} are not expanded inside region prompts."
                 >
-                  <textarea
+                  <TagPrompt
+                    bare
                     rows={4}
                     value={selected.positivePrompt}
                     maxLength={4000}
-                    onChange={event => patch(selected.id, { positivePrompt: event.target.value })}
+                    onChange={positivePrompt => patch(selected.id, { positivePrompt })}
                     placeholder="What belongs in this area?"
                   />
                 </Field>
                 <Field label="Avoid">
-                  <textarea
+                  <TagPrompt
+                    bare
                     rows={3}
                     value={selected.negativePrompt}
                     maxLength={4000}
-                    onChange={event => patch(selected.id, { negativePrompt: event.target.value })}
+                    onChange={negativePrompt => patch(selected.id, { negativePrompt })}
                     placeholder="What should this area avoid?"
                   />
                 </Field>

@@ -3,6 +3,8 @@ import { savedSources } from '../shared/source-types';
 import { PausedCard, PauseSetup } from './PauseTweak';
 import { finishDraft, splitBlockedReason } from '../shared/split-sampling';
 import { carriesImage, droppedImage, type DroppedImage } from './image-drag';
+import { EditToolChooser, type EditTool } from './EditToolChooser';
+import { thumbnailUrl } from './thumbnail-url';
 import { SetupActivityPanel } from './SetupActivityPanel';
 import { ErrorBoundary } from './ErrorBoundary';
 import { enhanceMaxSide, usesExtraVram } from '../shared/vram';
@@ -33,7 +35,8 @@ import { cfgInputProps } from './cfg-input';
 import { WeightBox } from './WeightBox';
 import { SizePicker } from './SizePicker';
 import { SavedPrompts } from './SavedPrompts';
-import { PromptSnippets } from './PromptSnippets';
+import { insertSnippet, PromptSnippets } from './PromptSnippets';
+import { randomWildcardName } from '../shared/wildcard-mixer';
 import { PromptPieces } from './PromptPieces';
 import { GridSweepSetup, SweepGrid } from './GridSweep';
 import { MissingParts } from './MissingParts';
@@ -326,6 +329,19 @@ export default function App() {
     if (value.record.qwenEdit) setQwenEditorState({ ...value, key: Date.now() });
     else setEditDrop({ kind: 'record', record: value.record });
     setPage('qwen');
+  };
+  /** A picture waiting on the question "edit with which tool?". */
+  const [editChoice, setEditChoice] = useState<GenerationRecord>();
+  const editWith = (tool: EditTool) => {
+    const record = editChoice;
+    setEditChoice(undefined);
+    if (!record) return;
+    setEditTool(tool);
+    if (tool === 'qwen') setQwenEditor({ record });
+    else {
+      setEditDrop({ kind: 'record', record });
+      setPage('qwen');
+    }
   };
   useEffect(() => {
     if (!notice || notice.error || previousDraft) return;
@@ -1314,6 +1330,29 @@ export default function App() {
       setSweepView(drafts[0].sweep);
     });
   };
+  /** Drops a wildcard list the prompt does not use yet in at the cursor. */
+  const addRandomWildcard = () => {
+    if (!snapshot) return;
+    const name = randomWildcardName(draft.prompt, snapshot.wildcards.entries, !!draft.imageModel);
+    if (!name) {
+      setNotice({ text: 'Every wildcard list is already in the prompt.' });
+      return;
+    }
+    const box = document.getElementById('prompt');
+    const at =
+      box instanceof HTMLTextAreaElement
+        ? { start: box.selectionStart, end: box.selectionEnd }
+        : { start: draft.prompt.length, end: draft.prompt.length };
+    const next = insertSnippet(draft.prompt, at.start, at.end, `__${name}__`);
+    if (next.value.length > 16000) return;
+    changeDraft({ prompt: next.value });
+    requestAnimationFrame(() => {
+      const element = document.getElementById('prompt');
+      if (!(element instanceof HTMLTextAreaElement)) return;
+      element.focus();
+      element.setSelectionRange(next.caret, next.caret);
+    });
+  };
   /** Wildcards "Make 8" and "All combinations": one job per setup, each with its own picks. */
   const queueWildcardRuns = (setups: NonNullable<GenerationDraft['dynamicPrompts']>[]) => {
     const base = copyDraft(draftRef.current);
@@ -2107,6 +2146,15 @@ export default function App() {
                           <button
                             type="button"
                             className="text-button"
+                            title="Add a random wildcard list. Every image then picks something new from it."
+                            onClick={addRandomWildcard}
+                          >
+                            <Dices size={13} />
+                            Wildcard
+                          </button>
+                          <button
+                            type="button"
+                            className="text-button"
                             aria-pressed={Boolean(snapshot.settings.promptPieces)}
                             title="Show the prompt as pieces you can drag around"
                             onClick={() =>
@@ -2589,11 +2637,7 @@ export default function App() {
                           {busy['enhance-image'] ? 'Queueing...' : enhancementActionLabel(selected, enhanceMax)}
                         </button>
                       </div>
-                      <button
-                        type="button"
-                        className="qwen-preview-action"
-                        onClick={() => setQwenEditor({ record: selected })}
-                      >
+                      <button type="button" className="qwen-preview-action" onClick={() => setEditChoice(selected)}>
                         <WandSparkles size={14} />
                         Edit
                       </button>
@@ -2749,7 +2793,7 @@ export default function App() {
                     onVariation={variation}
                     onEnhance={enhanceImage}
                     enhanceMax={enhanceMax}
-                    onEdit={record => setQwenEditor({ record })}
+                    onEdit={record => setEditChoice(record)}
                     onVideo={openInVideo}
                     onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
                     onCharacter={canCopyCharacter ? copyCharacter : undefined}
@@ -2774,7 +2818,7 @@ export default function App() {
                   onVariation={variation}
                   onEnhance={enhanceImage}
                   enhanceMax={enhanceMax}
-                  onEdit={record => setQwenEditor({ record })}
+                  onEdit={record => setEditChoice(record)}
                   onVideo={openInVideo}
                   onStyle={canUseAsStyle ? record => pickAsStyle(record) : undefined}
                   onCharacter={canCopyCharacter ? copyCharacter : undefined}
@@ -2798,7 +2842,7 @@ export default function App() {
                       setPage('create');
                     }}
                     onOpen={selectImage}
-                    onEdit={record => setQwenEditor({ record })}
+                    onEdit={record => setEditChoice(record)}
                     onVideo={openInVideo}
                   />
                 )}
@@ -2983,7 +3027,7 @@ export default function App() {
             onVariation: variation,
             onEnhance: enhanceImage,
             enhanceMax,
-            onEdit: record => setQwenEditor({ record }),
+            onEdit: record => setEditChoice(record),
             onVideo: openInVideo,
             onStyle: canUseAsStyle ? record => pickAsStyle(record) : undefined,
             onCharacter: canCopyCharacter ? copyCharacter : undefined,
@@ -3267,6 +3311,14 @@ export default function App() {
           }}
         />
       )}
+      {editChoice && (
+        <EditToolChooser
+          last={editTool}
+          thumbnail={editChoice.imageUrl ? thumbnailUrl(editChoice.imageUrl) : undefined}
+          onChoose={editWith}
+          onClose={() => setEditChoice(undefined)}
+        />
+      )}
       {faceEditor && (
         <FaceDetailerEditor
           previewRevision={previewSelectionRevision.current}
@@ -3420,7 +3472,7 @@ export default function App() {
           onModels={() => setPage('models')}
           onSettings={() => setPage('settings')}
           onCreate={() => setPage('create')}
-          onEdit={() => setQwenEditor({ record: selected })}
+          onEdit={() => setEditChoice(selected)}
           onVideo={() => setPage('video')}
         />
       )}
