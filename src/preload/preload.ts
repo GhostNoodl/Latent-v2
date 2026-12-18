@@ -165,6 +165,7 @@ const api: LatentAPI = {
   copyOutput: id => invoke('copyOutput', id),
   copyOutputFile: id => invoke('copyOutputFile', id),
   revealOutput: id => invoke('revealOutput', id),
+  exportOutput: id => invoke('exportOutput', id),
   trashOutputs: ids => invoke('trashOutputs', ids),
   undoTrashOutputs: undoId => invoke('undoTrashOutputs', undoId),
   openOutput: id => invoke('openOutput', id),
