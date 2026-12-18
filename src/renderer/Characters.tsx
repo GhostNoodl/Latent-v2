@@ -13,6 +13,7 @@ import {
 } from '../shared/regional-prompt-types';
 import type { ModelAsset } from '../shared/types';
 import { RegionalPrompts } from './RegionalPrompts';
+import { TagPrompt } from './TagPrompt';
 import { Notice } from './ui';
 import './regional-prompts.css';
 
@@ -467,20 +468,25 @@ function CharacterCard({
           </button>
         )}
       </div>
-      <textarea
+      <TagPrompt
+        bare
         aria-label={`${region.name} prompt`}
         placeholder="What they look like, wear and do"
         rows={2}
         value={region.positivePrompt}
-        onChange={event => onChange({ positivePrompt: event.target.value })}
+        onChange={positivePrompt => onChange({ positivePrompt })}
       />
       {(avoidOpen || region.negativePrompt) && (
-        <input
+        <TagPrompt
+          bare
           className="character-avoid"
           aria-label={`${region.name} avoid`}
           placeholder="Things to keep off this character"
+          rows={1}
+          // One line, like the box it replaced. Enter still picks a suggestion when the list is open.
+          onKeyDown={event => event.key === 'Enter' && event.preventDefault()}
           value={region.negativePrompt}
-          onChange={event => onChange({ negativePrompt: event.target.value })}
+          onChange={negativePrompt => onChange({ negativePrompt: negativePrompt.replace(/[\r\n]+/g, ' ') })}
         />
       )}
       <div className="character-loras">

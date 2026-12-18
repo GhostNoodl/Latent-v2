@@ -1404,6 +1404,10 @@
       "to": "tests/wildcard-mixer.test.tsx"
     },
     {
+      "from": "tests/random-wildcard-tag-boxes.test.tsx",
+      "to": "tests/random-wildcard-tag-boxes.test.tsx"
+    },
+    {
       "from": "src/main/setup-activity.ts",
       "to": "src/main/setup-activity.ts"
     },

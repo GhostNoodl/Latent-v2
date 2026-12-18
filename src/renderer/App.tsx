@@ -33,7 +33,8 @@ import { cfgInputProps } from './cfg-input';
 import { WeightBox } from './WeightBox';
 import { SizePicker } from './SizePicker';
 import { SavedPrompts } from './SavedPrompts';
-import { PromptSnippets } from './PromptSnippets';
+import { insertSnippet, PromptSnippets } from './PromptSnippets';
+import { randomWildcardName } from '../shared/wildcard-mixer';
 import { PromptPieces } from './PromptPieces';
 import { GridSweepSetup, SweepGrid } from './GridSweep';
 import { MissingParts } from './MissingParts';
@@ -1314,6 +1315,29 @@ export default function App() {
       setSweepView(drafts[0].sweep);
     });
   };
+  /** Drops a wildcard list the prompt does not use yet in at the cursor. */
+  const addRandomWildcard = () => {
+    if (!snapshot) return;
+    const name = randomWildcardName(draft.prompt, snapshot.wildcards.entries, !!draft.imageModel);
+    if (!name) {
+      setNotice({ text: 'Every wildcard list is already in the prompt.' });
+      return;
+    }
+    const box = document.getElementById('prompt');
+    const at =
+      box instanceof HTMLTextAreaElement
+        ? { start: box.selectionStart, end: box.selectionEnd }
+        : { start: draft.prompt.length, end: draft.prompt.length };
+    const next = insertSnippet(draft.prompt, at.start, at.end, `__${name}__`);
+    if (next.value.length > 16000) return;
+    changeDraft({ prompt: next.value });
+    requestAnimationFrame(() => {
+      const element = document.getElementById('prompt');
+      if (!(element instanceof HTMLTextAreaElement)) return;
+      element.focus();
+      element.setSelectionRange(next.caret, next.caret);
+    });
+  };
   /** Wildcards "Make 8" and "All combinations": one job per setup, each with its own picks. */
   const queueWildcardRuns = (setups: NonNullable<GenerationDraft['dynamicPrompts']>[]) => {
     const base = copyDraft(draftRef.current);
@@ -2104,6 +2128,15 @@ export default function App() {
                               receive(await window.latent.updateSettings({ promptSnippets }));
                             }}
                           />
+                          <button
+                            type="button"
+                            className="text-button"
+                            title="Add a random wildcard list. Every image then picks something new from it."
+                            onClick={addRandomWildcard}
+                          >
+                            <Dices size={13} />
+                            Wildcard
+                          </button>
                           <button
                             type="button"
                             className="text-button"

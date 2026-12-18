@@ -48,6 +48,7 @@ import { Notice } from './ui';
 import { ModelArtwork, ModelPicker, modelDisplayName } from './ModelPicker';
 import './edit-page.css';
 import './inpaint-studio.css';
+import { TagPrompt } from './TagPrompt';
 
 export interface InpaintStudioProps {
   snapshot: AppSnapshot;
@@ -725,13 +726,14 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
         </div>
         <div className="ip-write">
           <div className="ed-text">
-            <textarea
+            <TagPrompt
+              bare
               aria-label="What should the painted part show?"
               value={state.prompt}
               maxLength={16000}
               rows={2}
               placeholder="What should the painted part show? For example: a red wool scarf"
-              onChange={event => edit({ prompt: event.target.value })}
+              onChange={prompt => edit({ prompt })}
             />
             <span className="ip-assist">
               <button
@@ -768,13 +770,15 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
               </button>
             </span>
           </div>
-          <textarea
+          <TagPrompt
+            bare
+            className="ip-avoid"
             aria-label="Things to avoid"
             value={state.negativePrompt}
             maxLength={16000}
             rows={2}
             placeholder="Things to avoid"
-            onChange={event => edit({ negativePrompt: event.target.value })}
+            onChange={negativePrompt => edit({ negativePrompt })}
           />
         </div>
         <div className="ed-run ip-run">
