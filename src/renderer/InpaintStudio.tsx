@@ -32,6 +32,9 @@ import { DEFAULT_DRAFT, SAMPLERS, SCHEDULERS } from '../shared/defaults';
 import {
   DEFAULT_INPAINT_STUDIO,
   INPAINT_LIMITS,
+  inpaintNeedsFullStrength,
+  inpaintPresets,
+  inpaintStrength,
   inpaintStudioSettingsSchema,
   inpaintWorkingSize,
   looksLikeInpaintModel,
@@ -45,6 +48,7 @@ import { Popover } from './EditPopover';
 import { AutoPickButton } from './AutoPickButton';
 import { AUTO_PICK_HINT, AutoPickOptions, useAutoPick } from './AutoPickOptions';
 import { Notice } from './ui';
+import { SaveCopyButton } from './SaveCopyButton';
 import { ModelArtwork, ModelPicker, modelDisplayName } from './ModelPicker';
 import './edit-page.css';
 import './inpaint-studio.css';
@@ -113,26 +117,10 @@ function loadState(createDraft: GenerationDraft): StudioState {
   }
 }
 
-/** One click sets up a common job. */
-const QUICK: Array<{ label: string; patch: Partial<StudioState>; settings?: Partial<InpaintStudioSettings> }> = [
-  {
-    label: 'Remove object',
-    patch: { denoise: 1, prompt: 'empty background, nothing there' },
-    settings: { fill: 'blur', grow: 12, blur: 16, soft: false },
-  },
-  { label: 'Fix face', patch: { denoise: 0.45 }, settings: { area: 'painted', padding: 64, fill: 'keep', soft: true } },
-  {
-    label: 'Fix hands',
-    patch: { denoise: 0.55 },
-    settings: { area: 'painted', padding: 96, fill: 'keep', soft: true },
-  },
-  { label: 'Add detail', patch: { denoise: 0.3 }, settings: { area: 'painted', fill: 'keep', soft: true } },
-  { label: 'Replace it', patch: { denoise: 1 }, settings: { fill: 'blank', grow: 8, blur: 8, soft: false } },
-];
 const FILL: Array<{ value: InpaintStudioSettings['fill']; label: string; detail: string }> = [
   { value: 'keep', label: 'Keep what is there', detail: 'Best for fixes' },
   { value: 'blur', label: 'Blur it first', detail: 'Removing things' },
-  { value: 'blank', label: 'Start blank', detail: 'Something new' },
+  { value: 'blank', label: 'Start blank', detail: 'Always 100% strength' },
 ];
 const fillLabel = (value: InpaintStudioSettings['fill']) =>
   value === 'keep' ? 'Keep' : value === 'blur' ? 'Blur first' : 'Blank';
@@ -165,6 +153,9 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
   live.current = snapshot;
   const closeMenu = useCallback(() => setMenu(undefined), []);
   const settings = state.settings;
+  /** Start blank only works flat out, so it runs at 100% whatever the slider says. */
+  const strength = inpaintStrength(settings, state.denoise);
+  const fullOnly = inpaintNeedsFullStrength(settings);
 
   const edit = (patch: Partial<StudioState>) => setState(value => ({ ...value, ...patch }));
   const tune = (patch: Partial<InpaintStudioSettings>) =>
@@ -224,7 +215,10 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
   const activeLoras = state.loras.filter(lora => !lora.off);
   // Inpaint checkpoints are found by name, and can be set by hand in the Model panel.
   useEffect(() => {
-    if (checkpoint) tune({ inpaintModel: looksLikeInpaintModel(`${checkpoint.name} ${checkpoint.filename}`) });
+    if (!checkpoint) return;
+    const inpaintModel = looksLikeInpaintModel(`${checkpoint.name} ${checkpoint.filename}`);
+    // Inpaint models take the picture as it is, so there is nothing to pre-fill.
+    tune(inpaintModel ? { inpaintModel, fill: 'keep' } : { inpaintModel });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checkpoint?.id]);
 
@@ -318,7 +312,7 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
             sourceSha256: source.normalized.sha256,
             maskId: mask.id,
             maskSha256: mask.sha256,
-            denoise: state.denoise,
+            denoise: strength,
             resize: 'stretch',
             studio: { ...settings },
           },
@@ -426,7 +420,7 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
           const asset = loraAssets.find(model => model.id === lora.modelId);
           return asset ? [nameOf(asset)] : [];
         }),
-        inpaint: { strength: state.denoise, fill: settings.fill, area: settings.area },
+        inpaint: { strength, fill: settings.fill, area: settings.area },
         ...(mask ? { image: { kind: 'source' as const, id: source.id, maskId: mask.id } } : {}),
       });
       const option = reply.options[0];
@@ -448,6 +442,7 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
             <Pencil size={15} />
             Keep going from this
           </button>
+          <SaveCopyButton key={shown.id} recordId={shown.id} />
         </>
       ) : (
         source && (
@@ -705,17 +700,18 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
           </p>
         )}
         <div className="ed-quick" role="group" aria-label="Quick setups">
-          {QUICK.map(item => (
+          {inpaintPresets(settings.inpaintModel).map(item => (
             <button
               type="button"
-              key={item.label}
+              key={item.id}
               className="ed-chip"
               disabled={!source}
+              title={`${item.hint} ${Math.round(item.strength * 100)}% strength.`}
               onClick={() =>
                 setState(value => ({
                   ...value,
-                  ...item.patch,
-                  prompt: item.patch.prompt ?? value.prompt,
+                  denoise: item.strength,
+                  prompt: value.prompt.trim() ? value.prompt : (item.prompt ?? value.prompt),
                   settings: { ...value.settings, ...item.settings },
                 }))
               }
@@ -817,7 +813,9 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
                 <input
                   type="checkbox"
                   checked={settings.inpaintModel}
-                  onChange={event => tune({ inpaintModel: event.target.checked })}
+                  onChange={event =>
+                    tune(event.target.checked ? { inpaintModel: true, fill: 'keep' } : { inpaintModel: false })
+                  }
                 />
                 <span>
                   This is an inpaint model
@@ -916,22 +914,25 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
               aria-expanded={menu === 'strength'}
               onClick={() => setMenu(menu === 'strength' ? undefined : 'strength')}
             >
-              <em>Strength</em> {Math.round(state.denoise * 100)}% <ChevronDown size={13} />
+              <em>Strength</em> {Math.round(strength * 100)}% <ChevronDown size={13} />
             </button>
             <Popover open={menu === 'strength'} onClose={closeMenu} className="ed-menu ed-tune">
               <label>
-                Strength · {Math.round(state.denoise * 100)}%
+                Strength · {Math.round(strength * 100)}%
                 <input
                   type="range"
                   min={0.05}
                   max={1}
                   step={0.01}
-                  value={state.denoise}
+                  value={strength}
+                  disabled={fullOnly}
                   onChange={event => edit({ denoise: Number(event.target.value) })}
                 />
               </label>
               <small className="ip-muted">
-                Low keeps the shape and colours and just cleans up. High redraws the spot from scratch.
+                {fullOnly
+                  ? 'Start blank always runs at 100%. Pick Keep or Blur first under Fill to use less.'
+                  : '30 to 45% cleans up and keeps the shape. 75% changes it. 100% paints something new.'}
               </small>
             </Popover>
           </span>
@@ -1007,17 +1008,33 @@ export function InpaintStudio({ snapshot, onSnapshot, createDraft, dropped, onDr
                   : `The whole picture is worked at ${workSize ? `${workSize.width} × ${workSize.height}` : 'about 1 MP'}, then only the paint is kept.`}
               </small>
               {settings.area === 'painted' && (
-                <label>
-                  Room around the paint · {settings.padding} px
-                  <input
-                    type="range"
-                    min={0}
-                    max={INPAINT_LIMITS.maxPadding}
-                    step={8}
-                    value={settings.padding}
-                    onChange={event => tune({ padding: Number(event.target.value) })}
-                  />
-                </label>
+                <>
+                  <label>
+                    Room around the paint · {Math.round((settings.context ?? 0) * 100)}% of its size
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={Math.min(1, settings.context ?? 0)}
+                      onChange={event => tune({ context: Number(event.target.value) })}
+                    />
+                  </label>
+                  <label>
+                    At least · {settings.padding} px
+                    <input
+                      type="range"
+                      min={0}
+                      max={INPAINT_LIMITS.maxPadding}
+                      step={8}
+                      value={settings.padding}
+                      onChange={event => tune({ padding: Number(event.target.value) })}
+                    />
+                  </label>
+                  <small className="ip-muted">
+                    More room helps new things fit the scene. Less room gives small fixes more detail.
+                  </small>
+                </>
               )}
               <label className="ed-check">
                 <input

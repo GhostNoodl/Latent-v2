@@ -558,6 +558,8 @@ function warmModelThumbnails() {
   );
   void thumbnails.warm([...urls].map(url => ({ kind: 'civitai' as const, url })));
 }
+/** Where the last Save a copy went, so the next one opens there. */
+let lastExportFolder: string | undefined;
 async function outputPath(id: string) {
   const record = store.record(id);
   if (!record) throw new Error('This image is not in your library.');
@@ -1382,6 +1384,19 @@ async function initialize() {
           );
         },
       });
+    },
+    exportOutput: async recordId => {
+      const file = await outputPath(id.parse(recordId));
+      const choice = await dialog.showSaveDialog(window!, {
+        title: 'Save a copy',
+        defaultPath: path.join(lastExportFolder ?? app.getPath('pictures'), path.basename(file)),
+        filters: [{ name: 'PNG picture', extensions: ['png'] }],
+      });
+      if (choice.canceled || !choice.filePath) return false;
+      const target = /\.png$/i.test(choice.filePath) ? choice.filePath : `${choice.filePath}.png`;
+      await fs.copyFile(file, target);
+      lastExportFolder = path.dirname(target);
+      return true;
     },
     revealOutput: async recordId => {
       shell.showItemInFolder(await privateShellPath(paths.outputs, await outputPath(id.parse(recordId))));
