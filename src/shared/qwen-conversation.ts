@@ -5,6 +5,7 @@ import {
   isFastQwenProfile,
   qwenEditJobRequestSchema,
   qwenEditWorkflowVersionSchema,
+  QWEN_LORA_LIMIT,
 } from './qwen-edit-types';
 
 export const QWEN_CONVERSATION_LIMIT = 50;
@@ -58,6 +59,19 @@ export const qwenConversationDraftSchema = z
     /** same = save at the picture's own size, working = about one megapixel. */
     size: z.enum(['same', 'working', 'square', 'portrait', 'landscape']).optional(),
     blend: z.number().int().min(0).max(64).optional(),
+    /** Qwen Image 2.1 only. Kept when another quality is picked, but only 2.1 uses them. */
+    loras: z
+      .array(
+        z
+          .object({
+            modelId: z.string().min(1).max(500),
+            weight: z.number().finite().min(-10).max(10),
+            off: z.boolean().optional(),
+          })
+          .strict(),
+      )
+      .max(QWEN_LORA_LIMIT)
+      .optional(),
     instruction: text(4000),
     negativePrompt: text(4000),
     settings: qwenEditorSettingsSchema,
@@ -68,6 +82,7 @@ export const qwenConversationDraftSchema = z
         reusedRecordId: recordId,
         area: qwenEditJobRequestSchema.shape.area,
         output: qwenEditJobRequestSchema.shape.output,
+        loras: qwenEditJobRequestSchema.shape.loras,
       })
       .strict()
       .optional(),

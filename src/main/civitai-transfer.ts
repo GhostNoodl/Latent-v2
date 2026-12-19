@@ -1,4 +1,4 @@
-import type { ModelDownloadRequest } from '../shared/types';
+import type { LoraFamily, ModelDownloadRequest } from '../shared/types';
 import type { ModelTransferRecord } from '../shared/model-transfer-types';
 import type { CivitaiClient } from './civitai';
 import { civitaiWorkflowIssue } from './civitai-catalog';
@@ -42,7 +42,7 @@ export async function resolveCivitaiTransfer(
     ...saved.request,
     url: file.downloadUrl,
     kind: model.kind,
-    family: version.family as 'sdxl' | 'illustrious',
+    family: version.family as LoraFamily,
     sha256: file.sha256,
     triggers: version.trainedWords,
     sourceUrl: version.sourceUrl,

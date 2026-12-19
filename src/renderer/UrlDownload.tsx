@@ -68,7 +68,14 @@ export function UrlDownload() {
             <Field label="Type">
               <select
                 value={request.kind}
-                onChange={e => setRequest({ ...request, kind: e.target.value as ModelDownloadRequest['kind'] })}
+                onChange={e => {
+                  const kind = e.target.value as ModelDownloadRequest['kind'];
+                  setRequest({
+                    ...request,
+                    kind,
+                    family: kind !== 'lora' && request.family === 'qwen21' ? 'illustrious' : request.family,
+                  });
+                }}
               >
                 <option value="checkpoint">Checkpoint</option>
                 <option value="lora">LoRA</option>
@@ -81,6 +88,7 @@ export function UrlDownload() {
               >
                 <option value="illustrious">Illustrious</option>
                 <option value="sdxl">SDXL</option>
+                {request.kind === 'lora' && <option value="qwen21">Qwen Image 2.1 (Edit page)</option>}
               </select>
             </Field>
             <Field label="SHA-256 (optional)">

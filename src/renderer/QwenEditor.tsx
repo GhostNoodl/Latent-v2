@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Dices,
   Download,
+  Layers,
   Eraser,
   ExternalLink,
   ImagePlus,
@@ -47,6 +48,9 @@ import {
   type QwenConversationStore,
 } from '../shared/qwen-conversation';
 import { qwenSameSize, qwenWorkingSize } from '../shared/qwen-area';
+import { engineRunsQwen21 } from '../shared/qwen21-release';
+import { ModelPicker } from './ModelPicker';
+import { activeQwenLoras, QwenLoras } from './QwenLoras';
 import { DEFAULT_DRAFT } from '../shared/defaults';
 import { CompareImage } from './CompareImage';
 import { bytes, Notice, type RunAction } from './ui';
@@ -81,6 +85,7 @@ const QUALITY: Array<{ profile: QwenEditProfile; label: string; detail: string }
   { profile: 'fast', label: 'Fast', detail: '4 steps' },
   { profile: 'lightning8', label: 'Good', detail: '8 steps' },
   { profile: 'base', label: 'Best', detail: '40 steps, slow' },
+  { profile: 'qwen21', label: 'Qwen Image 2.1', detail: '25 steps · LoRAs' },
 ];
 export function qualityLabel(profile: QwenEditProfile) {
   if (profile === 'compact') return 'Fast · small files';
@@ -162,6 +167,7 @@ export function qwenReplayDraft(record: GenerationRecord, existing?: QwenConvers
     settings: { ...plan.settings, seed: record.actualSeed },
     mode: plan.area ? 'area' : 'whole',
     tries: 1,
+    loras: plan.loras?.map(lora => ({ modelId: lora.modelId, weight: lora.weight })),
     frozenRecipe: {
       reusedRecordId: record.id,
       workflowVersion: plan.workflowVersion,
@@ -173,6 +179,9 @@ export function qwenReplayDraft(record: GenerationRecord, existing?: QwenConvers
       },
       ...(plan.area ? { area: structuredClone(plan.area) } : {}),
       ...(request?.output ? { output: structuredClone(request.output) } : {}),
+      ...(plan.loras?.length
+        ? { loras: plan.loras.map(({ modelId, weight, sha256 }) => ({ modelId, weight, sha256 })) }
+        : {}),
     },
     updatedAt: new Date().toISOString(),
   };
@@ -237,6 +246,7 @@ export function QwenEditor({
   const [triesGroup, setTriesGroup] = useState<string>();
   const [menu, setMenu] = useState<string>();
   const [tool, setTool] = useState<PaintTool>('brush');
+  const [loraPicker, setLoraPicker] = useState(false);
   const pickTool = useCallback(() => setTool('pick'), []);
   const [brush, setBrush] = useState(46);
   const [painted, setPainted] = useState(false);
@@ -444,7 +454,7 @@ export function QwenEditor({
   const profile = draft?.settings.profile ?? 'lightning8';
   const readyFor = (value: QwenEditProfile) =>
     isQwen21Profile(value)
-      ? snapshot.qwenEdit.qwen21Ready === true && snapshot.runtimeUpdates?.current?.setId === 'comfy-0-37-0-qwen21-1'
+      ? snapshot.qwenEdit.qwen21Ready === true && engineRunsQwen21(snapshot.runtimeUpdates?.current?.setId)
       : value === 'lightning8'
         ? snapshot.qwenEdit.lightning8Ready === true
         : value === 'compact'
@@ -473,6 +483,7 @@ export function QwenEditor({
             : snapshot.qwenEdit.baseBytes;
   const steps_ = draft?.settings.steps ?? qwenProfileSteps(profile);
   const usesNegative = !isQwen21Profile(profile) && !isFastQwenProfile(profile);
+  const activeLoraCount = activeQwenLoras(draft?.loras, snapshot.models).length;
   const usedDrop = useRef<DroppedImage>(undefined);
   useEffect(() => {
     if (!loaded || !dropped || usedDrop.current === dropped) return;
@@ -626,8 +637,10 @@ export function QwenEditor({
       next.operation = 'create';
       next.settings = { ...next.settings, profile: 'qwen21', width: 1024, height: 1024, resize: 'stretch' };
       next.size = 'square';
-    } else if (prior && !isQwen21Profile(prior.settings.profile))
+    } else if (prior && prior.operation !== 'create') {
       next.settings = { ...next.settings, profile: prior.settings.profile };
+      next.loras = prior.loras;
+    }
     replaceDraft(next, true);
     setTriesGroup(undefined);
     setMenu(undefined);
@@ -687,10 +700,12 @@ export function QwenEditor({
     if (!target && startingDraft) target = startingDraft;
     if (!target && !canAddConversation(conversationId))
       throw new Error('Remove a saved edit you no longer need before starting another. Pictures are kept.');
-    const profile = prior && !isQwen21Profile(prior.settings.profile) ? prior.settings.profile : 'lightning8';
+    // A picture made from text keeps being edited with the usual edit model.
+    const profile = prior && prior.operation !== 'create' ? prior.settings.profile : 'lightning8';
     target ??= {
       ...createQwenConversationDraft(next.name.slice(0, 80) || 'Image edit', conversationId),
       settings: { ...createQwenConversationDraft().settings, profile },
+      loras: prior?.loras,
     };
     setExtraSources(value => [...value.filter(item => item.id !== next.id), next]);
     replaceDraft(
@@ -704,7 +719,7 @@ export function QwenEditor({
         selectedRecordId: parent?.qwenEdit ? parent.id : undefined,
         settings: {
           ...target.settings,
-          profile: isQwen21Profile(target.settings.profile) ? 'lightning8' : target.settings.profile,
+          profile: target.operation === 'create' ? 'lightning8' : target.settings.profile,
         },
       },
       true,
@@ -867,6 +882,10 @@ export function QwenEditor({
         let request: QwenEditJobRequest;
         let nextSource = latest.source;
         let branchId = latest.branchId;
+        const usedLoras = isQwen21Profile(latest.settings.profile)
+          ? activeQwenLoras(latest.loras, live.current.models).map(({ modelId, weight }) => ({ modelId, weight }))
+          : [];
+        const loras = usedLoras.length ? { loras: usedLoras } : {};
         if (create) {
           const size = CREATE_SIZES[latest.size as keyof typeof CREATE_SIZES] ?? CREATE_SIZES.square;
           request = {
@@ -876,6 +895,7 @@ export function QwenEditor({
             instruction: latest.instruction,
             negativePrompt: latest.negativePrompt,
             settings: { ...latest.settings, width: size.width, height: size.height },
+            ...loras,
             lineage: { conversationId: latest.id, branchId: latest.branchId },
           };
         } else if (frozen) {
@@ -891,6 +911,7 @@ export function QwenEditor({
             settings: latest.settings,
             ...(frozen.area ? { area: frozen.area } : {}),
             ...(frozen.output ? { output: frozen.output } : {}),
+            ...(frozen.loras?.length ? { loras: frozen.loras } : {}),
             lineage: {
               conversationId: latest.id,
               branchId: latest.branchId,
@@ -934,6 +955,7 @@ export function QwenEditor({
             settings: { ...latest.settings, ...working, resize: 'stretch', steps: undefined, guidance: undefined },
             ...(area ? { area } : {}),
             ...(!area && (latest.size ?? 'same') === 'same' ? { output: qwenSameSize(size.width, size.height) } : {}),
+            ...loras,
             lineage: { conversationId: latest.id, branchId, parentRecordId: asset.originGenerationId },
           };
         }
@@ -1286,7 +1308,12 @@ export function QwenEditor({
               <button
                 type="button"
                 aria-pressed={mode === 'area'}
-                disabled={locked || Boolean(draft?.frozenRecipe)}
+                disabled={locked || Boolean(draft?.frozenRecipe) || isQwen21Profile(profile)}
+                title={
+                  isQwen21Profile(profile)
+                    ? 'Qwen Image 2.1 edits the whole picture. Pick another quality to paint an area.'
+                    : undefined
+                }
                 onClick={() => edit({ mode: 'area' })}
               >
                 <Brush size={14} />
@@ -1626,7 +1653,7 @@ export function QwenEditor({
                       type="button"
                       key={index}
                       className="ed-ref add"
-                      disabled={locked || empty || isQwen21Profile(profile)}
+                      disabled={locked || empty || (isQwen21Profile(profile) && index > 0)}
                       title={`Add picture ${index + 2}: drop one here or click to import. Then write things like "the jacket from picture ${index + 2}".`}
                       onClick={() => void addReference()}
                       {...imageDropProps(
@@ -1699,6 +1726,10 @@ export function QwenEditor({
                     onClick={() => {
                       edit({
                         settings: { ...draft.settings, profile: item.profile, steps: undefined, guidance: undefined },
+                        // Qwen Image 2.1 edits the whole picture and takes one extra picture.
+                        ...(isQwen21Profile(item.profile)
+                          ? { mode: 'whole' as const, references: draft.references?.slice(0, 1) }
+                          : {}),
                       });
                       setMenu(undefined);
                     }}
@@ -1712,6 +1743,35 @@ export function QwenEditor({
                 ))}
               </Popover>
             </span>
+            {isQwen21Profile(profile) && (
+              <span className="ed-anchor">
+                <button
+                  type="button"
+                  className="ed-chip set"
+                  disabled={locked}
+                  aria-expanded={menu === 'loras'}
+                  onClick={() => setMenu(menu === 'loras' ? undefined : 'loras')}
+                >
+                  <Layers size={13} />
+                  <em>LoRAs</em> {activeLoraCount || 'None'} <ChevronDown size={13} />
+                </button>
+                <Popover open={menu === 'loras'} onClose={closeMenu} className="ed-loras">
+                  <QwenLoras
+                    loras={draft.loras ?? []}
+                    snapshot={snapshot}
+                    disabled={locked}
+                    onChange={loras => edit({ loras: loras.length ? loras : undefined })}
+                    onAdd={() => setLoraPicker(true)}
+                    onInsert={word => {
+                      const text = draft.instruction.replace(/[\s,]+$/, '');
+                      edit({
+                        instruction: !text ? word : /[.!?]$/.test(text) ? `${text} ${word}` : `${text}, ${word}`,
+                      });
+                    }}
+                  />
+                </Popover>
+              </span>
+            )}
             {!draft.frozenRecipe && (
               <span className="ed-anchor">
                 <button
@@ -1861,7 +1921,7 @@ export function QwenEditor({
                     <input
                       type="checkbox"
                       checked={profile === 'compact'}
-                      disabled={Boolean(draft.frozenRecipe)}
+                      disabled={Boolean(draft.frozenRecipe) || isQwen21Profile(profile)}
                       onChange={event =>
                         edit({
                           settings: {
@@ -2005,6 +2065,26 @@ export function QwenEditor({
         <button type="button" className="ed-btn ed-close" onClick={() => void close()}>
           Done
         </button>
+      )}
+      {loraPicker && draft && (
+        <ModelPicker
+          snapshot={snapshot}
+          kind="lora"
+          family="qwen21"
+          selectedIds={(draft.loras ?? []).map(lora => lora.modelId)}
+          onUpdated={onSnapshot}
+          onClose={() => {
+            setLoraPicker(false);
+            setMenu('loras');
+          }}
+          onChoose={model => {
+            const loras = getDraft()?.loras ?? [];
+            if (!loras.some(lora => lora.modelId === model.id))
+              edit({ loras: [...loras, { modelId: model.id, weight: 1 }] });
+            setLoraPicker(false);
+            setMenu('loras');
+          }}
+        />
       )}
       {compare?.qwenEdit?.plan.source && (
         <CompareImage

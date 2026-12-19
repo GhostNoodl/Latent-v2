@@ -46,7 +46,17 @@ Transparency is model-generated, not guaranteed perfect background segmentation;
 reference images guide the result rather than guaranteeing an exact costume copy.
 
 This version supports one main input and one additional reference. It does not
-add Qwen LoRA training/loading or masked Qwen editing.
+add Qwen LoRA training or masked Qwen 2.1 editing.
+
+## LoRAs
+
+On the Edit page, pick **Qwen Image 2.1** under Quality, then open **LoRAs**.
+Up to eight LoRAs load in list order between the model and the sampler
+(`LoraLoaderModelOnly`). Only LoRAs tagged **Qwen Image 2.1** in Models are
+offered: Civitai downloads with the base model "Qwen 2.1" are tagged on their
+own, and any other file can be tagged by hand. SDXL LoRAs and LoRAs for other
+Qwen models do not fit. A saved edit keeps each LoRA's file hash and weight, so
+Reuse exact recipe runs the same files.
 
 ## Model format
 

@@ -1,7 +1,7 @@
 import { civitaiWorkflowIssue as sharedWorkflowIssue } from '../shared/civitai-discovery';
 import { availableModelFilename } from '../shared/model-names';
 import { z } from 'zod';
-import type { AppPaths, CivitaiProvenance, ModelAsset } from '../shared/types';
+import type { AppPaths, CivitaiProvenance, LoraFamily, ModelAsset } from '../shared/types';
 import type { CivitaiHashMatch, CivitaiModel, CivitaiSearchRequest, CivitaiVersion } from '../shared/civitai-types';
 import { CivitaiClient, CivitaiError } from './civitai';
 import type { ModelService } from './models';
@@ -301,7 +301,7 @@ export class CivitaiCatalog {
           url: file.downloadUrl,
           filename,
           kind: model.kind,
-          family: version.family as 'sdxl' | 'illustrious',
+          family: version.family as LoraFamily,
           sha256: file.sha256,
           triggers: version.trainedWords,
           sourceUrl: version.sourceUrl,

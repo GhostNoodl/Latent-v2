@@ -109,6 +109,9 @@ export function RecipeExtras({ record }: { record: GenerationRecord }) {
             profile
           </p>
           <p>{record.qwenEdit.plan.instruction}</p>
+          {record.qwenEdit.plan.loras?.length ? (
+            <p>LoRAs: {record.qwenEdit.plan.loras.map(lora => `${lora.name} (${lora.weight})`).join(', ')}</p>
+          ) : null}
           <p className="muted small">
             Source: {record.qwenEdit.plan.source?.name ?? 'Text prompt'} · {record.qwenEdit.plan.settings.resize} ·{' '}
             {record.qwenEdit.plan.settings.steps} steps · CFG {record.qwenEdit.plan.settings.guidance}

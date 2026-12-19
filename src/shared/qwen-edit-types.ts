@@ -32,6 +32,28 @@ export type QwenEditWorkflowVersion = z.infer<typeof qwenEditWorkflowVersionSche
 /** Recipes that know extra pictures, painted areas and a separate saved size. */
 export const isQwenEditV3 = (version: QwenEditWorkflowVersion | undefined) =>
   version === 'qwen-image-edit-2511-int8@3' || version === 'qwen-image-edit-2511-gguf-q4ks@2';
+/** Qwen Image 2.1 can stack LoRAs made for it. Other Qwen models take none yet. */
+export const QWEN_LORA_LIMIT = 8;
+export const qwenLoraSchema = z
+  .object({
+    modelId: z.string().min(1).max(500),
+    weight: z.number().finite().min(-10).max(10),
+    /** Filled in by the app when the edit is queued, so a replay uses the same file. */
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+  })
+  .strict();
+export type QwenEditLora = z.infer<typeof qwenLoraSchema>;
+/** A LoRA file as it was when the edit was queued. */
+export interface QwenEditLoraFile {
+  modelId: string;
+  name: string;
+  filename: string;
+  sha256: string;
+  weight: number;
+}
 export const QWEN_MAX_OUTPUT_SIDE = 4096;
 export const QWEN_MAX_OUTPUT_PIXELS = 16 * 1024 * 1024;
 const areaRectangleSchema = z
@@ -203,6 +225,7 @@ export const qwenEditJobRequestSchema = z
       .optional(),
     area: qwenAreaSchema.optional(),
     output: qwenOutputSizeSchema.optional(),
+    loras: z.array(qwenLoraSchema).max(QWEN_LORA_LIMIT).optional(),
     instruction: z
       .string()
       .min(1)
@@ -263,6 +286,7 @@ export interface QwenEditWorkflowInput {
   area?: QwenEditArea;
   maskFilename?: string;
   output?: { width: number; height: number };
+  loras?: QwenEditLoraFile[];
   instruction: string;
   negativePrompt?: string;
   jobId: string;
@@ -281,6 +305,8 @@ export interface QwenEditWorkflowPlan {
   references?: Array<{ source: SourceImageAsset; filename: string }>;
   /** Painted-area edit: the crop that was edited and blended back. */
   area?: QwenEditArea & { crop: NonNullable<QwenEditArea['crop']> };
+  /** Qwen Image 2.1 only: the LoRAs applied, in order. */
+  loras?: QwenEditLoraFile[];
   instruction: string;
   negativePrompt: string;
   settings: QwenEditSettings & { steps: number; guidance: number };

@@ -1077,3 +1077,50 @@
     max-width: 200px;
   }
 }
+
+/* LoRA list for Qwen Image 2.1: the Create list's rows, inside an Edit popover. */
+.studio .ed-pop.ed-loras {
+  width: 400px;
+  padding: 0;
+}
+.studio .ed-pop .lora-popover.ed-lora-list {
+  position: static;
+  width: auto;
+  max-height: min(60vh, 520px);
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+}
+.studio .ed-lora-list .ed-lora-empty,
+.studio .ed-lora-list .ed-lora-note {
+  margin: 0;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.studio .ed-lora-list .ed-lora-note {
+  padding: 0 10px 8px 32px;
+}
+.studio .ed-lora-list .ed-lora-triggers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 0 10px 8px 32px;
+}
+.studio .ed-lora-list .ed-lora-triggers button {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.studio .ed-lora-list .ed-lora-triggers button:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--accent);
+}

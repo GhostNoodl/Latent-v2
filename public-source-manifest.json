@@ -1966,6 +1966,18 @@
     {
       "from": "tests/face-detector-worker.test.ts",
       "to": "tests/face-detector-worker.test.ts"
+    },
+    {
+      "from": "src/renderer/QwenLoras.tsx",
+      "to": "src/renderer/QwenLoras.tsx"
+    },
+    {
+      "from": "tests/qwen21-loras.test.ts",
+      "to": "tests/qwen21-loras.test.ts"
+    },
+    {
+      "from": "tests/qwen-loras-dom.test.tsx",
+      "to": "tests/qwen-loras-dom.test.tsx"
     }
   ]
 }

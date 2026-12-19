@@ -1,5 +1,5 @@
 import type { CivitaiModel, CivitaiVersion } from './civitai-types';
-import type { ModelFamily } from './types';
+import type { LoraFamily } from './types';
 /** Explicit SDXL architecture labels; unrelated architectures stay unsupported. */
 export const SDXL_BASE_MODELS = [
   'SDXL 0.9',
@@ -15,16 +15,29 @@ export const SDXL_BASE_MODELS = [
   'Playground v2',
   'Playground v2.5',
 ] as const;
-export function sdxlBaseFamily(base: string): ModelFamily | 'unknown' {
-  return base === 'Illustrious' || base === 'NoobAI'
-    ? 'illustrious'
-    : (SDXL_BASE_MODELS as readonly string[]).includes(base)
-      ? 'sdxl'
-      : 'unknown';
+/** Civitai's label for LoRAs made for Qwen Image 2.1. Latent uses them on the Edit page. */
+export const QWEN21_BASE_MODEL = 'Qwen 2.1';
+export function sdxlBaseFamily(base: string): LoraFamily | 'unknown' {
+  return base === QWEN21_BASE_MODEL
+    ? 'qwen21'
+    : base === 'Illustrious' || base === 'NoobAI'
+      ? 'illustrious'
+      : (SDXL_BASE_MODELS as readonly string[]).includes(base)
+        ? 'sdxl'
+        : 'unknown';
 }
-export const CIVITAI_BASE_MODELS = [...SDXL_BASE_MODELS, 'SD 1.5', 'SD 2.1', 'Flux.1 D', 'Flux.1 S'] as const;
+export const CIVITAI_BASE_MODELS = [
+  ...SDXL_BASE_MODELS,
+  QWEN21_BASE_MODEL,
+  'SD 1.5',
+  'SD 2.1',
+  'Flux.1 D',
+  'Flux.1 S',
+] as const;
 export function civitaiWorkflowIssue(model: Pick<CivitaiModel, 'kind'>, version: CivitaiVersion): string | null {
   if (version.family === 'unknown') return 'Unknown or unsupported base family';
+  // Qwen Image 2.1 has no checkpoint in the model list: only its LoRAs can be added.
+  if (version.family === 'qwen21') return model.kind === 'lora' ? null : 'Requires a different generation workflow';
   if (sdxlBaseFamily(version.baseModel) === 'unknown') return 'Requires a different generation workflow';
   if (model.kind === 'checkpoint' && version.baseModelType !== 'Standard')
     return 'Requires an explicitly Standard checkpoint';

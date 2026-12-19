@@ -14,7 +14,7 @@ import type {
   DownloadStatus,
   ModelAsset,
   ModelDownloadRequest,
-  ModelFamily,
+  LoraFamily,
   ModelKind,
 } from '../shared/types';
 import { downloadSchema } from '../shared/validation';
@@ -35,7 +35,7 @@ import {
 import type { ModelTransferRecord, ModelTransferRecovery } from '../shared/model-transfer-types';
 
 interface Metadata extends Pick<ModelAsset, 'sourceUrl' | 'licenseUrl' | 'provenance' | 'civitai'> {
-  family: ModelFamily | 'unknown';
+  family: LoraFamily | 'unknown';
   triggers: string[];
   sha256?: string;
   size?: number;
@@ -206,14 +206,16 @@ async function publish(staging: string, destination: string) {
   await fsp.link(staging, destination);
   await fsp.unlink(staging);
 }
-function inferFamily(filename: string, header: Record<string, string>): Metadata['family'] {
+export function inferFamily(filename: string, header: Record<string, string>): Metadata['family'] {
   const identity = `${header['modelspec.architecture'] ?? ''} ${header.ss_base_model_version ?? ''}`.toLowerCase();
   const classify = (name: string): Metadata['family'] =>
-    /illustrious|noob[ _-]?ai/.test(name)
-      ? 'illustrious'
-      : /sdxl|xl_base|stable.diffusion.xl|pony|playground[ _-]?v?2/.test(name)
-        ? 'sdxl'
-        : 'unknown';
+    /qwen[ _-]?(image)?[ _-]?(v?2[._-]1|21)(?!\d)/.test(name)
+      ? 'qwen21'
+      : /illustrious|noob[ _-]?ai/.test(name)
+        ? 'illustrious'
+        : /sdxl|xl_base|stable.diffusion.xl|pony|playground[ _-]?v?2/.test(name)
+          ? 'sdxl'
+          : 'unknown';
   const declared = classify(identity),
     named = classify(filename.toLowerCase());
   return declared === 'sdxl' && named === 'illustrious' ? named : declared !== 'unknown' ? declared : named;
@@ -592,19 +594,21 @@ export class ModelService {
     if (!same) this.changed();
     return this.assets;
   }
-  async update(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }) {
+  async update(id: string, changes: { family?: LoraFamily | 'unknown'; triggers?: string[] }) {
     return this.library.withShared('editing model metadata', () => this.updateUnlocked(id, changes));
   }
-  private async updateUnlocked(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }) {
+  private async updateUnlocked(id: string, changes: { family?: LoraFamily | 'unknown'; triggers?: string[] }) {
     const parsed = z
       .object({
-        family: z.enum(['sdxl', 'illustrious', 'unknown']).optional(),
+        family: z.enum(['sdxl', 'illustrious', 'qwen21', 'unknown']).optional(),
         triggers: z.array(z.string().trim().min(1).max(200)).max(50).optional(),
       })
       .strict()
       .parse(changes);
     const asset = this.assets.find(model => model.id === id);
     if (!asset) throw new Error('That model is no longer installed.');
+    if (parsed.family === 'qwen21' && asset.kind !== 'lora')
+      throw new Error('Only LoRAs can be tagged Qwen Image 2.1.');
     this.store.saveModelMetadata(id, { ...this.store.modelMetadata<Metadata>(id), ...parsed });
     await this.refresh();
   }

@@ -1,4 +1,4 @@
-import type { ModelFamily, ModelKind } from './types';
+import type { LoraFamily, ModelFamily, ModelKind } from './types';
 export interface CivitaiDownloadRequest {
   modelId: number;
   versionId: number;
@@ -50,7 +50,7 @@ export interface CivitaiVersion {
   name: string;
   description: string;
   baseModel: string;
-  family: ModelFamily | 'unknown';
+  family: LoraFamily | 'unknown';
   baseModelType: string;
   trainedWords: string[];
   availability: string;

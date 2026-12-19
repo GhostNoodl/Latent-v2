@@ -2906,6 +2906,8 @@ export default function App() {
                 run={run}
                 busy={busy}
                 onUse={model => {
+                  // Qwen Image 2.1 LoRAs live on the Edit page.
+                  if (model.family === 'qwen21') return setPage('qwen');
                   if (model.kind === 'checkpoint')
                     changeDraft({
                       checkpointId: model.id,
@@ -2926,6 +2928,7 @@ export default function App() {
                   receive={receive}
                   onBack={() => setPage('models')}
                   onUse={model => {
+                    if (model.family === 'qwen21') return setPage('qwen');
                     if (model.kind === 'checkpoint')
                       changeDraft({
                         checkpointId: model.id,
@@ -3345,7 +3348,7 @@ export default function App() {
             if (draft.imageModel) rememberImageModelSettings(draft.imageModel, draft);
             changeDraft({
               checkpointId: model.id,
-              ...(model.family !== 'unknown' ? { family: model.family } : {}),
+              ...(model.family !== 'unknown' && model.family !== 'qwen21' ? { family: model.family } : {}),
             });
             setCheckpointOpen(false);
           }}

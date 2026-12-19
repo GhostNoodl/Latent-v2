@@ -75,10 +75,16 @@ export interface CivitaiProvenance {
   permissions: CivitaiPermissions;
 }
 export type ModelFamily = 'sdxl' | 'illustrious';
-/** Both supported families share the SDXL LoRA architecture; unknown families remain blocked. */
+/** Both checkpoint families share the SDXL LoRA architecture; unknown families remain blocked.
+ * Qwen Image 2.1 LoRAs only fit Qwen Image 2.1 (pass 'qwen21' as the family being used). */
 export function isLoraFamilyCompatible(loraFamily: string | undefined, checkpointFamily: string | undefined): boolean {
+  if (loraFamily === 'qwen21' || checkpointFamily === 'qwen21') return loraFamily === checkpointFamily;
   return ['sdxl', 'illustrious'].includes(loraFamily ?? '') && ['sdxl', 'illustrious'].includes(checkpointFamily ?? '');
 }
+/** LoRAs made for Qwen Image 2.1. They only work on the Edit page, never with SDXL checkpoints. */
+export const QWEN21_LORA_FAMILY = 'qwen21';
+/** A LoRA can also belong to Qwen Image 2.1, which has no checkpoint in the model list. */
+export type LoraFamily = ModelFamily | typeof QWEN21_LORA_FAMILY;
 export type ModelKind = 'checkpoint' | 'lora';
 export interface ModelProvenance {
   repository: string;
@@ -93,7 +99,7 @@ export interface ModelAsset {
   name: string;
   filename: string;
   kind: ModelKind;
-  family: ModelFamily | 'unknown';
+  family: LoraFamily | 'unknown';
   bytes: number;
   sha256?: string;
   triggers: string[];
@@ -355,7 +361,7 @@ export interface ModelDownloadRequest {
   url: string;
   filename: string;
   kind: ModelKind;
-  family: ModelFamily;
+  family: LoraFamily;
   sha256?: string;
   triggers?: string[];
   sourceUrl?: string;
@@ -564,7 +570,7 @@ export interface LatentAPI {
   deleteModels(
     requests: { modelId: string; expectedSha256: string }[],
   ): Promise<ActionSnapshot & { deletedModelIds: string[]; modelDeleteErrors: { modelId: string; message: string }[] }>;
-  updateModel(id: string, changes: { family?: ModelFamily | 'unknown'; triggers?: string[] }): Promise<ActionSnapshot>;
+  updateModel(id: string, changes: { family?: LoraFamily | 'unknown'; triggers?: string[] }): Promise<ActionSnapshot>;
   downloadModel(request: ModelDownloadRequest): Promise<void>;
   cancelDownload(id: string): Promise<void>;
   queueGeneration(draft: GenerationDraft): Promise<GenerationJob>;
