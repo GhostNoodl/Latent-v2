@@ -4,7 +4,7 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { z } from 'zod';
-import type { AppPaths, ModelFamily } from '../shared/types';
+import type { AppPaths, LoraFamily } from '../shared/types';
 import type {
   CivitaiFile,
   CivitaiModel,
@@ -104,7 +104,7 @@ function safeUrl(value: unknown, purpose: 'download' | 'preview' | 'source'): st
     return null;
   }
 }
-export function civitaiFamily(baseModel: string): ModelFamily | 'unknown' {
+export function civitaiFamily(baseModel: string): LoraFamily | 'unknown' {
   return sdxlBaseFamily(baseModel);
 }
 function normalizeFile(value: unknown, versionId: number): CivitaiFile | null {
@@ -257,7 +257,7 @@ const versionSchema = z.object({
   name: z.string().max(200),
   description: z.string().max(8000),
   baseModel: z.string().max(100),
-  family: z.enum(['sdxl', 'illustrious', 'unknown']),
+  family: z.enum(['sdxl', 'illustrious', 'qwen21', 'unknown']),
   baseModelType: z.string().max(80),
   trainedWords: z.array(z.string().max(200)).max(50),
   availability: z.string().max(100),

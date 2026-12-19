@@ -43,3 +43,9 @@ export const QWEN21_RUNTIME = {
 export const QWEN21_REPOSITORY = 'Comfy-Org/Qwen-Image-2.1';
 export const QWEN21_REVISION = 'ace0edeb3791a594ddfa36ed5f41a178a394e921';
 export const QWEN21_SET_ID = 'comfy-0-37-0-qwen21-1';
+/** Engines from before Qwen Image 2.1. Every later engine can run it. */
+export const PRE_QWEN21_SET_IDS: readonly string[] = [
+  'candidate-comfy-0-33-0-origin',
+  'comfy-0-34-0-cu130-workflows-1',
+];
+export const engineRunsQwen21 = (setId: string | undefined) => Boolean(setId) && !PRE_QWEN21_SET_IDS.includes(setId!);

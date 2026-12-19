@@ -350,7 +350,7 @@ export const downloadSchema = z
       .regex(/^[\w .()-]+\.safetensors$/i, 'Use a simple .safetensors filename.')
       .max(180),
     kind: z.enum(['checkpoint', 'lora']),
-    family: z.enum(['sdxl', 'illustrious']),
+    family: z.enum(['sdxl', 'illustrious', 'qwen21']),
     sha256: z
       .string()
       .regex(/^[a-f0-9]{64}$/i)

@@ -1,4 +1,9 @@
-import { buildQwen21Workflow, validateQwen21Bundle, validateQwen21Capabilities } from './qwen21-workflow';
+import {
+  buildQwen21Workflow,
+  qwen21LoraNode,
+  validateQwen21Bundle,
+  validateQwen21Capabilities,
+} from './qwen21-workflow';
 import type { ComfyWorkflow } from './types';
 import { QWEN_GGUF_RELEASE } from './qwen-gguf-release';
 import {
@@ -89,6 +94,7 @@ export function buildQwenEditWorkflow(input: QwenEditWorkflowInput, bundle: Qwen
   if (isQwen21Profile(input.settings.profile)) return buildQwen21Workflow(input, bundle);
   if (input.operation === 'create' || input.transparent)
     throw new Error('Creation and transparency require Qwen Image 2.1.');
+  if (input.loras?.length) throw new Error('LoRAs work with Qwen Image 2.1. Pick it under Quality.');
   if (!input.source || !input.sourceFilename) throw new Error('Choose an input image before editing.');
   const parsed = qwenEditSettingsSchema.parse(input.settings);
   validateQwenEditBundle(bundle, parsed.profile);
@@ -347,10 +353,10 @@ export function buildQwenEditWorkflow(input: QwenEditWorkflowInput, bundle: Qwen
 export function validateQwenEditCapabilities(
   objects: Record<string, any>,
   bundle: QwenEditBundle,
-  plan?: Pick<QwenEditWorkflowPlan, 'references' | 'area'>,
+  plan?: Pick<QwenEditWorkflowPlan, 'references' | 'area' | 'loras'>,
 ) {
   if (isQwen21Profile(bundle.profile)) {
-    validateQwen21Capabilities(objects, bundle);
+    validateQwen21Capabilities(objects, bundle, plan);
     return;
   }
   validateQwenEditBundle(bundle);
@@ -492,5 +498,20 @@ export function bindQwenEditWorkflow(plan: QwenEditWorkflowPlan, objects: Record
     if (matches.length !== 1) throw new Error(`The engine returned ambiguous reviewed Qwen ${field} choices.`);
     node.inputs[field] = matches[0] as string;
   }
+  (isQwen21Profile(plan.bundle.profile) ? (plan.loras ?? []) : []).forEach((lora, index) => {
+    const node = result.workflow[qwen21LoraNode(index)];
+    const definition = objects.LoraLoaderModelOnly?.input?.required?.lora_name;
+    const options: unknown[] = Array.isArray(definition?.[0])
+      ? definition[0]
+      : definition?.[0] === 'COMBO' && Array.isArray(definition?.[1]?.options)
+        ? definition[1].options
+        : [];
+    const matches = options.filter(
+      option => typeof option === 'string' && option.replaceAll('\\', '/') === lora.filename,
+    );
+    if (matches.length !== 1)
+      throw new Error(`The engine can't see the LoRA ${lora.name}. Restart the engine and try again.`);
+    node.inputs.lora_name = matches[0] as string;
+  });
   return result;
 }

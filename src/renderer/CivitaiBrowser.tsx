@@ -70,6 +70,10 @@ function ModelRequirements({
       <h3>Dependencies and compatibility</h3>
       {issue ? (
         <p className="small">This version needs a workflow that Create does not support.</p>
+      ) : version.family === 'qwen21' ? (
+        <p className="small">
+          For Qwen Image 2.1. Use it on the Edit page: pick Qwen Image 2.1 under Quality, then LoRAs.
+        </p>
       ) : model.kind === 'lora' ? (
         <>
           <p className="small">

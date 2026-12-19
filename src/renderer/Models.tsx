@@ -163,7 +163,13 @@ export function Models({
     );
   }
   const familyName = (family: ModelAsset['family']) =>
-    family === 'unknown' ? 'Family not tagged' : family === 'sdxl' ? 'SDXL' : 'Illustrious';
+    family === 'unknown'
+      ? 'Family not tagged'
+      : family === 'sdxl'
+        ? 'SDXL'
+        : family === 'qwen21'
+          ? 'Qwen Image 2.1'
+          : 'Illustrious';
   function edit(model: ModelAsset) {
     editorRevision.current++;
     setEditing(model);
@@ -569,6 +575,7 @@ export function Models({
                 <option value="unknown">Not tagged</option>
                 <option value="illustrious">Illustrious</option>
                 <option value="sdxl">SDXL</option>
+                {editing.kind === 'lora' && <option value="qwen21">Qwen Image 2.1 (Edit page)</option>}
               </select>
             </Field>
             {editing.kind === 'lora' && (

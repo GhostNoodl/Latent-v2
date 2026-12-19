@@ -125,12 +125,18 @@ export function ModelPicker({
     )
       setCollection('');
   }, [collection, snapshot.collections]);
-  const inventory = snapshot.models.filter(model => model.kind === kind);
+  // Qwen Image 2.1 LoRAs and SDXL LoRAs never mix, so each picker lists only its own kind.
+  const forQwen = kind === 'lora' && family === 'qwen21';
+  const listed = (model: ModelAsset) =>
+    model.kind === kind &&
+    (kind !== 'lora' ||
+      (forQwen ? model.family === 'qwen21' || model.family === 'unknown' : model.family !== 'qwen21'));
+  const inventory = snapshot.models.filter(listed);
   const count = (ids?: string[]) => inventory.filter(model => !ids || ids.includes(model.id)).length;
   const members = collections.find(item => item.id === collection)?.memberIds;
   const models = snapshot.models.filter(
     model =>
-      model.kind === kind &&
+      listed(model) &&
       (!members || members.includes(model.id)) &&
       `${modelDisplayName(model, snapshot.settings.civitaiDisplayMetadata !== false)} ${model.name} ${model.family} ${model.triggers.join(' ')}`
         .toLowerCase()
@@ -229,19 +235,27 @@ export function ModelPicker({
                     />
                     <strong>{modelDisplayName(model, snapshot.settings.civitaiDisplayMetadata !== false)}</strong>
                     <small>
-                      <Boxes size={12} /> {model.family} · {(model.bytes / 1e9).toFixed(1)} GB
+                      <Boxes size={12} /> {model.family === 'qwen21' ? 'Qwen Image 2.1' : model.family} ·{' '}
+                      {(model.bytes / 1e9).toFixed(1)} GB
                     </small>
                     <small>
                       {model.status !== 'ready'
                         ? 'Missing file'
                         : kind === 'lora' && !isLoraFamilyCompatible(model.family, family)
-                          ? 'Different checkpoint family'
+                          ? forQwen
+                            ? 'Not tagged. Right-click, Details, to tag it.'
+                            : 'Different checkpoint family'
                           : model.triggers.slice(0, 3).join(', ') || (model.kind === 'lora' ? 'LoRA' : 'Checkpoint')}
                     </small>
                   </button>
                 ))}
               </div>
-              {!models.length && <p>No matches in this folder. Try another folder or clear your search.</p>}
+              {!models.length &&
+                (forQwen && !inventory.length ? (
+                  <p>No Qwen Image 2.1 LoRAs yet. Add some in Models, then pick them here.</p>
+                ) : (
+                  <p>No matches in this folder. Try another folder or clear your search.</p>
+                ))}
             </>
           )}
         </div>

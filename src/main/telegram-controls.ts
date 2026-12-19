@@ -150,7 +150,7 @@ const checkpoints = (models: ModelAsset[]) =>
     .sort((a, b) => a.name.localeCompare(b.name));
 const loraModels = (models: ModelAsset[]) =>
   models
-    .filter(model => model.kind === 'lora' && model.status === 'ready')
+    .filter(model => model.kind === 'lora' && model.status === 'ready' && model.family !== 'qwen21')
     .sort((a, b) => a.name.localeCompare(b.name));
 export function checkpointList(models: ModelAsset[]) {
   return checkpoints(models);

@@ -67,7 +67,13 @@ import {
 } from '../shared/inpaint-studio';
 import { DEFAULT_DRAFT } from '../shared/defaults';
 import { unofferedInputMessage } from '../shared/engine-input-check';
-import { qwenEditJobRequestSchema, type QwenEditJobRequest, type QwenEditRecord } from '../shared/qwen-edit-types';
+import {
+  isQwen21Profile,
+  qwenEditJobRequestSchema,
+  type QwenEditJobRequest,
+  type QwenEditLoraFile,
+  type QwenEditRecord,
+} from '../shared/qwen-edit-types';
 import { bindQwenEditWorkflow, buildQwenEditWorkflow } from '../shared/qwen-edit-workflow';
 import { qwenAreaCrop, qwenWorkingSize } from '../shared/qwen-area';
 import type { QwenEditAssetsService } from './qwen-edit-assets';
@@ -1058,6 +1064,9 @@ export class JobService {
       request.output = { width: source.source.normalized.width, height: source.source.normalized.height };
       maskFilename = path.relative(this.paths.inputs, mask.path).replaceAll('\\', '/');
     }
+    const loras = await this.qwenLoraFiles(request);
+    if (loras.length) request.loras = loras.map(({ modelId, weight, sha256 }) => ({ modelId, weight, sha256 }));
+    else delete request.loras;
     const bundle = await this.qwenEditAssets.verify(request.settings.profile);
     const hashes = Object.fromEntries(
       Object.entries(bundle.assets).map(([role, asset]) => [role, asset.sha256]),
@@ -1087,6 +1096,7 @@ export class JobService {
         area: request.area,
         maskFilename,
         output: request.output,
+        loras,
         instruction: request.instruction,
         negativePrompt: request.negativePrompt,
         jobId: id,
@@ -1141,6 +1151,36 @@ export class JobService {
     this.accept(job, context);
     void this.tick();
     return structuredClone(job);
+  }
+  /** The installed Qwen Image 2.1 LoRA files an edit asks for, in list order. */
+  private async qwenLoraFiles(request: QwenEditJobRequest): Promise<QwenEditLoraFile[]> {
+    const wanted = request.loras ?? [];
+    if (!wanted.length) return [];
+    if (!isQwen21Profile(request.settings.profile))
+      throw new Error('LoRAs work with Qwen Image 2.1. Pick it under Quality.');
+    await this.models.refresh();
+    await this.models.verifyExternalModels?.(wanted.map(lora => lora.modelId));
+    return wanted.map(lora => {
+      const asset = this.models.assets.find(model => model.id === lora.modelId && model.kind === 'lora');
+      if (!asset || asset.status !== 'ready')
+        throw new Error(
+          `The LoRA ${asset?.name ?? lora.modelId} is missing. Take it off the list or add its file again.`,
+        );
+      if (asset.family !== 'qwen21')
+        throw new Error(
+          `${asset.name} isn't tagged as a Qwen Image 2.1 LoRA. Tag it in Models or take it off the list.`,
+        );
+      if (!asset.sha256) throw new Error(`${asset.name} is still being checked. Try again in a moment.`);
+      if (lora.sha256 && lora.sha256 !== asset.sha256)
+        throw new Error(`${asset.name} changed since this edit was saved. Add it again to use the new file.`);
+      return {
+        modelId: asset.id,
+        name: asset.name,
+        filename: asset.filename.replaceAll('\\', '/'),
+        sha256: asset.sha256,
+        weight: lora.weight,
+      };
+    });
   }
   private qwenLineage(request: QwenEditJobRequest, originGenerationId?: string): QwenEditRecord['lineage'] {
     const { parentRecordId } = request.lineage;
@@ -1592,6 +1632,21 @@ export class JobService {
         )
           throw new Error('A reference picture changed after it was queued. Pick it again.');
         verifiedImage('LoadImage', actual.normalizedPath);
+      }
+      if (expected.loras?.length) {
+        await this.models.refresh();
+        await this.models.verifyExternalModels?.(expected.loras.map(lora => lora.modelId));
+        for (const lora of expected.loras) {
+          const actual = this.models.assets.find(asset => asset.id === lora.modelId && asset.kind === 'lora');
+          if (
+            !actual ||
+            actual.status !== 'ready' ||
+            actual.family !== 'qwen21' ||
+            actual.sha256 !== lora.sha256 ||
+            actual.filename.replaceAll('\\', '/') !== lora.filename
+          )
+            throw new Error(`The LoRA ${lora.name} changed or is missing. Add it again and retry.`);
+        }
       }
       const bound = bindQwenEditWorkflow(expected, objects);
       context.qwenEdit.plan = bound;
@@ -2204,6 +2259,7 @@ export class JobService {
         area: request.area,
         maskFilename: request.area ? `source-images/${request.area.maskId}/mask.png` : undefined,
         output: request.output,
+        loras: saved.plan.loras,
         instruction: request.instruction,
         negativePrompt: request.negativePrompt,
         settings: { ...request.settings, seed: request.settings.seed },
@@ -2227,6 +2283,11 @@ export class JobService {
       )
     )
       throw new Error('Saved Qwen references differ from the frozen request.');
+    if (
+      JSON.stringify(request.loras ?? []) !==
+      JSON.stringify((expected.loras ?? []).map(({ modelId, weight, sha256 }) => ({ modelId, weight, sha256 })))
+    )
+      throw new Error("This edit's saved LoRA list doesn't match its recipe. Queue it again.");
     if (
       context.resolvedPrompt !== request.instruction ||
       job.draft.prompt !== request.instruction ||
@@ -2258,6 +2319,9 @@ export class JobService {
       ])
         if (value[id] && typeof value[id].inputs[field] === 'string')
           value[id].inputs[field] = value[id].inputs[field].replaceAll('\\', '/');
+      for (const node of Object.values(value))
+        if (node.class_type === 'LoraLoaderModelOnly' && typeof node.inputs.lora_name === 'string')
+          node.inputs.lora_name = node.inputs.lora_name.replaceAll('\\', '/');
       return value;
     };
     if (

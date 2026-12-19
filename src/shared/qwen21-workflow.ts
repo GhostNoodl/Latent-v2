@@ -3,7 +3,10 @@ import { QWEN21_IDENTITIES, QWEN21_RUNTIME } from './qwen21-release';
 import {
   isQwen21Profile,
   qwenEditSettingsSchema,
+  qwenOutputSizeSchema,
+  QWEN_LORA_LIMIT,
   type QwenEditBundle,
+  type QwenEditLoraFile,
   type QwenEditWorkflowInput,
   type QwenEditWorkflowPlan,
 } from './qwen-edit-types';
@@ -35,6 +38,34 @@ export function validateQwen21Bundle(bundle: QwenEditBundle) {
     total += asset.bytes;
   }
   if (bundle.totalBytes !== total) throw new Error('The Qwen 2.1 bundle is incomplete.');
+}
+
+export const qwen21LoraNode = (index: number) => String(50 + index);
+
+function validateLoras(loras: QwenEditLoraFile[] | undefined): QwenEditLoraFile[] {
+  const list = loras ?? [];
+  if (list.length > QWEN_LORA_LIMIT) throw new Error(`Use up to ${QWEN_LORA_LIMIT} LoRAs.`);
+  for (const lora of list)
+    if (
+      !lora.modelId ||
+      !lora.filename ||
+      lora.filename.length > 512 ||
+      lora.filename.includes('\0') ||
+      lora.filename.includes('\\') ||
+      !/\.safetensors$/i.test(lora.filename) ||
+      !/^[a-f0-9]{64}$/.test(lora.sha256) ||
+      !Number.isFinite(lora.weight) ||
+      Math.abs(lora.weight) > 10
+    )
+      throw new Error(`The LoRA ${lora.name || lora.modelId} can't be used. Remove it and add it again.`);
+  if (new Set(list.map(lora => lora.modelId)).size !== list.length) throw new Error('Each LoRA can be added once.');
+  return list.map(lora => ({
+    modelId: lora.modelId,
+    name: lora.name,
+    filename: lora.filename,
+    sha256: lora.sha256,
+    weight: lora.weight,
+  }));
 }
 
 function validateSource(source: QwenEditWorkflowInput['source'], filename?: string) {
@@ -84,7 +115,12 @@ export function buildQwen21Workflow(input: QwenEditWorkflowInput, bundle: QwenEd
   else if (input.source || input.references?.length)
     throw new Error('Create starts from text only. Choose Edit to use reference images.');
   if ((input.references?.length ?? 0) > 1) throw new Error('This station supports one additional reference image.');
-  if (input.area || input.output) throw new Error('Painted areas and saved sizes use the Qwen Edit models.');
+  if (input.area) throw new Error('Qwen Image 2.1 edits the whole picture. Pick another quality to paint an area.');
+  if (input.output && operation !== 'edit') throw new Error('Pick one of the sizes for a new picture.');
+  const saved = input.output
+    ? qwenOutputSizeSchema.parse(input.output)
+    : { width: settings.width, height: settings.height };
+  const loras = validateLoras(input.loras);
   const aligned = qwenInferenceSize(settings.width, settings.height);
   const native = { width: Math.floor(aligned.width / 32) * 32, height: Math.floor(aligned.height / 32) * 32 };
   const filenamePrefix = `Latent_${input.jobId}_qwen_edit`;
@@ -134,13 +170,25 @@ export function buildQwen21Workflow(input: QwenEditWorkflowInput, bundle: QwenEd
       inputs: {
         image: ['16', 0],
         upscale_method: 'lanczos',
-        width: settings.width,
-        height: settings.height,
+        width: saved.width,
+        height: saved.height,
         crop: 'disabled',
       },
     },
     '7': { class_type: 'SaveImage', inputs: { images: ['17', 0], filename_prefix: filenamePrefix } },
   };
+  // LoRAs sit between the model file and the sampler, in list order.
+  loras.forEach((lora, index) => {
+    workflow[qwen21LoraNode(index)] = {
+      class_type: 'LoraLoaderModelOnly',
+      inputs: {
+        model: [index ? qwen21LoraNode(index - 1) : '1', 0],
+        lora_name: lora.filename,
+        strength_model: lora.weight,
+      },
+    };
+  });
+  if (loras.length) workflow['12'].inputs.model = [qwen21LoraNode(loras.length - 1), 0];
   if (operation === 'edit') {
     workflow['4'] = { class_type: 'LoadImage', inputs: { image: input.sourceFilename! } };
     workflow['5'] = {
@@ -190,6 +238,7 @@ export function buildQwen21Workflow(input: QwenEditWorkflowInput, bundle: QwenEd
     operation,
     transparent: input.transparent ?? false,
     references: structuredClone(input.references ?? []),
+    ...(loras.length ? { loras } : {}),
     instruction: input.instruction,
     negativePrompt: input.negativePrompt ?? '',
     settings,
@@ -202,18 +251,22 @@ export function buildQwen21Workflow(input: QwenEditWorkflowInput, bundle: QwenEd
       cfgNorm: null,
       textEncoderDevice: input.textEncoderDevice ?? 'cpu',
     },
-    output: { nodeId: '7', filenamePrefix, width: settings.width, height: settings.height, batchSize: 1 },
+    output: { nodeId: '7', filenamePrefix, width: saved.width, height: saved.height, batchSize: 1 },
     expectedOutputCount: 1,
     canvas: {
       sourceFitting: { ...native, mode: settings.resize },
       inference: native,
       reference: native,
-      output: { width: settings.width, height: settings.height, method: 'lanczos' },
+      output: { width: saved.width, height: saved.height, method: 'lanczos' },
     },
   };
 }
 
-export function validateQwen21Capabilities(objects: Record<string, any>, bundle: QwenEditBundle) {
+export function validateQwen21Capabilities(
+  objects: Record<string, any>,
+  bundle: QwenEditBundle,
+  plan?: { loras?: QwenEditLoraFile[] },
+) {
   validateQwen21Bundle(bundle);
   for (const name of [
     'UNETLoader',
@@ -235,4 +288,6 @@ export function validateQwen21Capabilities(objects: Record<string, any>, bundle:
     objects.SaveImage.output_node !== true
   )
     throw new Error('The engine has an incompatible Qwen 2.1 workflow.');
+  if (plan?.loras?.length && objects.LoraLoaderModelOnly?.output?.[0] !== 'MODEL')
+    throw new Error("This engine can't load LoRAs for Qwen Image 2.1. Update the engine in Settings.");
 }
