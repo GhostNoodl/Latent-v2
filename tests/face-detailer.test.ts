@@ -339,8 +339,23 @@ it('reopens illustrated receipts and creates refinement crops, rejecting altered
   const resize = nodes.find(n => n.class_type === 'ImageScale')!;
   const crop = classic.passes[0].crop.crop;
   expect(Number(resize.inputs.width) / Number(resize.inputs.height)).toBeCloseTo(crop.width / crop.height, 2);
-  expect(nodes.some(n => n.class_type === 'EmptyImage')).toBe(true);
-  expect(Object.values(make(plan).workflow).some(n => n.class_type === 'EmptyImage')).toBe(false);
+  const blackCanvas = (n: (typeof nodes)[number]) => n.class_type === 'EmptyImage' && n.inputs.color === 0;
+  expect(nodes.some(blackCanvas)).toBe(true);
+  expect(Object.values(make(plan).workflow).some(blackCanvas)).toBe(false);
+  // The fixed face gets the original's broad colour back before it is pasted, so no lighter disc shows.
+  const paste = nodes.find(n => n.class_type === 'ImageCompositeMasked' && n.inputs.mask)!;
+  const matched = graph[(paste.inputs.source as [string, number])[0]];
+  expect(matched).toMatchObject({ class_type: 'ImageBlend', inputs: { blend_mode: 'overlay', blend_factor: 1 } });
+  const halved = graph[(matched.inputs.image1 as [string, number])[0]];
+  expect(halved.inputs).toMatchObject({ blend_mode: 'difference', blend_factor: 0.5 });
+  const mixed = graph[(halved.inputs.image1 as [string, number])[0]];
+  expect(mixed.inputs).toMatchObject({ blend_mode: 'normal', blend_factor: 0.5 });
+  const fixed = graph[(mixed.inputs.image1 as [string, number])[0]];
+  expect(fixed.inputs).toMatchObject({ width: crop.width, height: crop.height });
+  const broadOriginal = graph[(mixed.inputs.image2 as [string, number])[0]];
+  const smallOriginal = graph[(broadOriginal.inputs.image as [string, number])[0]];
+  expect(smallOriginal.inputs.upscale_method).toBe('area');
+  expect(graph[(smallOriginal.inputs.image as [string, number])[0]].class_type).toBe('ImageCrop');
   // A picture with characters: the face pass uses that character's words and LoRA.
   const withCharacter = buildFaceRefinementWorkflow(
     baseline,

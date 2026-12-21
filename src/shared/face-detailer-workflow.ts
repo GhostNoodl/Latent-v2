@@ -148,9 +148,41 @@ export function buildFaceRefinementWorkflow(
         height: c.crop.height,
         crop: 'disabled',
       });
+      // A low-strength pass drifts the whole face lighter or darker, which shows as a disc
+      // where the mask ends. Put the original's broad colour back and keep the new detail:
+      // matched = fixed + blur(original) - blur(fixed).
+      const small = {
+        width: Math.max(2, Math.round(c.crop.width / 16)),
+        height: Math.max(2, Math.round(c.crop.height / 16)),
+      };
+      const full = { width: c.crop.width, height: c.crop.height };
+      const broad = (image: Link): Link => {
+        const down = add('ImageScale', { image, upscale_method: 'area', ...small, crop: 'disabled' });
+        return [add('ImageScale', { image: [down, 0], upscale_method: 'bilinear', ...full, crop: 'disabled' }), 0];
+      };
+      // ImageBlend clamps to 0..1, so work at half scale and double at the end.
+      const mixed = add('ImageBlend', {
+        image1: [returned, 0],
+        image2: broad([crop, 0]),
+        blend_factor: 0.5,
+        blend_mode: 'normal',
+      });
+      const halved = add('ImageBlend', {
+        image1: [mixed, 0],
+        image2: broad([returned, 0]),
+        blend_factor: 0.5,
+        blend_mode: 'difference',
+      });
+      const white = add('EmptyImage', { ...full, batch_size: 1, color: 0xffffff });
+      const matched = add('ImageBlend', {
+        image1: [halved, 0],
+        image2: [white, 0],
+        blend_factor: 1,
+        blend_mode: 'overlay',
+      });
       const composite = add('ImageCompositeMasked', {
         destination: previous,
-        source: [returned, 0],
+        source: [matched, 0],
         x: c.crop.x,
         y: c.crop.y,
         resize_source: false,
