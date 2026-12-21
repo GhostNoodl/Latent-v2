@@ -95,6 +95,11 @@ const sameIdentity = (stat: fs.BigIntStats, expected: Identity) =>
 export interface ModelLocationOptions {
   /** Must verify the owned backend is stopped and no jobs are queued/running. */
   assertChangesAllowed: () => void | Promise<void>;
+  /**
+   * Deleting one file is safe with the engine running (a file it has open simply refuses to go to
+   * the Recycle Bin), so it only needs the queue to be empty. Falls back to assertChangesAllowed.
+   */
+  assertDeleteAllowed?: () => void | Promise<void>;
   changeBlockedReason?: () => string | undefined;
 }
 
@@ -361,74 +366,82 @@ export class ModelLocationService implements ModelLocationLookup {
       .object({ modelId: z.string().min(1).max(500), expectedSha256: shaSchema })
       .strict()
       .parse(input);
-    return this.structural('removing a private model', async () => {
-      const index = this.readyIndex(),
-        model = this.models.assets.find(asset => asset.id === request.modelId);
-      if (!model || model.id.startsWith('external:'))
-        throw new Error('Only models stored in this studio can be deleted. Disconnect an external folder instead.');
-      if (model.sha256 !== request.expectedSha256)
-        throw new Error('The model changed. Refresh and review it before deleting.');
-      const before = index.bindings.find(binding => binding.modelId === model.id);
-      const relative = modelPathSchema.parse(model.filename);
-      if (
-        before
-          ? !samePath(model.kind, before.relativePath, relative) || before.sha256 !== request.expectedSha256
-          : model.id !== `${model.kind}:${relative}`
-      )
-        throw new Error('The model location changed. Refresh before deleting.');
-      const filename = await this.filePath(model.kind, relative),
-        release = await this.models.leaseFiles([filename]);
-      try {
-        const stat = await this.statIfPresent(filename);
-        const verified = stat ? await this.knownOrVerifiedFile(model.id, filename, request.expectedSha256) : undefined;
-        if (verified) {
-          if (verified.nlink !== 1n)
-            throw new Error('Linked model files are preserved. Remove the link outside Latent.');
-        }
-        const now = new Date().toISOString();
-        const after: ModelLocationBinding = {
-          ...before,
-          modelId: model.id,
-          kind: model.kind,
-          relativePath: relative,
-          sha256: request.expectedSha256,
-          aliases: before?.aliases ?? [relative],
-          createdAt: before?.createdAt ?? now,
-          updatedAt: now,
-          deletedAt: now,
-        };
-        await this.options.assertChangesAllowed();
-        // Record removal intent first. A crash before recycling leaves the actual file visible;
-        // a crash after recycling cannot resurrect a missing card on the next refresh.
-        this.write({ ...index, bindings: this.replaceBinding(index.bindings, after) });
+    const allowed = this.options.assertDeleteAllowed ?? this.options.assertChangesAllowed;
+    return this.structural(
+      'removing a private model',
+      async () => {
+        const index = this.readyIndex(),
+          model = this.models.assets.find(asset => asset.id === request.modelId);
+        if (!model || model.id.startsWith('external:'))
+          throw new Error('Only models stored in this studio can be deleted. Disconnect an external folder instead.');
+        if (model.sha256 !== request.expectedSha256)
+          throw new Error('The model changed. Refresh and review it before deleting.');
+        const before = index.bindings.find(binding => binding.modelId === model.id);
+        const relative = modelPathSchema.parse(model.filename);
+        if (
+          before
+            ? !samePath(model.kind, before.relativePath, relative) || before.sha256 !== request.expectedSha256
+            : model.id !== `${model.kind}:${relative}`
+        )
+          throw new Error('The model location changed. Refresh before deleting.');
+        const filename = await this.filePath(model.kind, relative),
+          release = await this.models.leaseFiles([filename]);
         try {
-          if (stat) {
-            await this.filePath(model.kind, relative);
-            const current = await fsp.lstat(filename, { bigint: true });
-            if (
-              !verified ||
-              !sameIdentity(current, identity(verified)) ||
-              current.mtimeNs !== verified.mtimeNs ||
-              current.ctimeNs !== verified.ctimeNs ||
-              current.nlink !== 1n ||
-              current.isSymbolicLink()
-            )
-              throw new Error('The file changed before removal. Refresh and try again.');
-            try {
-              await recycle(filename);
-            } catch (error) {
-              throw new RecycleFailed(error);
-            }
+          const stat = await this.statIfPresent(filename);
+          const verified = stat
+            ? await this.knownOrVerifiedFile(model.id, filename, request.expectedSha256)
+            : undefined;
+          if (verified) {
+            if (verified.nlink !== 1n)
+              throw new Error('Linked model files are preserved. Remove the link outside Latent.');
           }
-        } catch (error) {
-          this.write(index);
-          throw error;
+          const now = new Date().toISOString();
+          const after: ModelLocationBinding = {
+            ...before,
+            modelId: model.id,
+            kind: model.kind,
+            relativePath: relative,
+            sha256: request.expectedSha256,
+            aliases: before?.aliases ?? [relative],
+            createdAt: before?.createdAt ?? now,
+            updatedAt: now,
+            deletedAt: now,
+          };
+          await allowed();
+          // Record removal intent first. A crash before recycling leaves the actual file visible;
+          // a crash after recycling cannot resurrect a missing card on the next refresh.
+          this.write({ ...index, bindings: this.replaceBinding(index.bindings, after) });
+          try {
+            if (stat) {
+              await this.filePath(model.kind, relative);
+              const current = await fsp.lstat(filename, { bigint: true });
+              if (
+                !verified ||
+                !sameIdentity(current, identity(verified)) ||
+                current.mtimeNs !== verified.mtimeNs ||
+                current.ctimeNs !== verified.ctimeNs ||
+                current.nlink !== 1n ||
+                current.isSymbolicLink()
+              )
+                throw new Error('The file changed before removal. Refresh and try again.');
+              try {
+                await recycle(filename);
+              } catch (error) {
+                throw new RecycleFailed(error);
+              }
+            }
+          } catch (error) {
+            this.write(index);
+            throw error;
+          }
+          return this.emit();
+        } finally {
+          await release();
         }
-        return this.emit();
-      } finally {
-        await release();
-      }
-    });
+      },
+      false,
+      allowed,
+    );
   }
   async recover(): Promise<ModelLocationsSnapshot> {
     return this.structural(
@@ -445,16 +458,21 @@ export class ModelLocationService implements ModelLocationLookup {
     );
   }
 
-  private async structural<T>(label: string, task: () => Promise<T>, allowUninitialized = false): Promise<T> {
+  private async structural<T>(
+    label: string,
+    task: () => Promise<T>,
+    allowUninitialized = false,
+    allowed: () => void | Promise<void> = this.options.assertChangesAllowed,
+  ): Promise<T> {
     if (!allowUninitialized && !this.initialized)
       throw new Error('Initialize private model folders before changing them.');
     return this.models.library.withExclusive(label, async () => {
-      await this.options.assertChangesAllowed();
+      await allowed();
       await this.directory('checkpoint', '');
       await this.directory('lora', '');
       const release = await this.models.leaseFiles([path.join(this.paths.models, '.latent-library-change')]);
       try {
-        await this.options.assertChangesAllowed();
+        await allowed();
         return await task();
       } finally {
         await release();

@@ -441,6 +441,13 @@ function locationChangeBlockedReason(): string | undefined {
   if (jobs?.hasActive()) return 'Finish or cancel queued and running jobs before changing model folders.';
   return undefined;
 }
+/** A delete may run beside a running engine; it only needs the engine settled and the queue empty. */
+function deleteBlockedReason(): string | undefined {
+  if (!backend || !['ready', 'stopped', 'not-installed'].includes(backend.status().state))
+    return 'Wait for the engine to finish starting or stopping, then delete again.';
+  if (jobs?.hasActive()) return 'Finish or cancel queued and running jobs before deleting models.';
+  return undefined;
+}
 function assertModelLocationsReady(allowModelChange = false) {
   if (appInstallClosing) throw new Error('The studio is closing to install an update.');
   if (modelChangeInProgress && !allowModelChange) throw new Error('Wait for the model change to finish.');
@@ -984,6 +991,10 @@ async function initialize() {
     {
       assertChangesAllowed: () => {
         const reason = locationChangeBlockedReason();
+        if (reason) throw new Error(reason);
+      },
+      assertDeleteAllowed: () => {
+        const reason = deleteBlockedReason();
         if (reason) throw new Error(reason);
       },
       changeBlockedReason: modelChangeBlockedReason,

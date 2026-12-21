@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createPaths } from '../src/main/paths';
 import { StudioStore } from '../src/main/store';
 import { ModelService } from '../src/main/models';
-import { ModelLocationService } from '../src/main/model-locations';
+import { ModelLocationService, type ModelLocationOptions } from '../src/main/model-locations';
 import { availableModelFilename, cleanModelFilename } from '../src/shared/model-names';
 const fixtures: Array<{ root: string; store: StudioStore }> = [];
 afterEach(async () => {
@@ -14,7 +14,7 @@ afterEach(async () => {
     await fs.rm(f.root, { recursive: true, force: true });
   }
 });
-async function fixture() {
+async function fixture(options: ModelLocationOptions = { assertChangesAllowed: () => {} }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'latent-model-files-')),
     paths = createPaths(root),
     store = new StudioStore(paths.database);
@@ -26,7 +26,7 @@ async function fixture() {
   const original = path.join(paths.models, 'loras', name);
   await fs.writeFile(original, Buffer.concat([length, header, Buffer.alloc(4)]));
   const models = new ModelService(paths, store, () => {}),
-    locations = new ModelLocationService(paths, store, models, { assertChangesAllowed: () => {} });
+    locations = new ModelLocationService(paths, store, models, options);
   await locations.initialize();
   await models.refresh();
   const asset = models.assets.find(a => a.filename === name)!;
@@ -111,4 +111,24 @@ it('imports NoobAI as an Illustrious-family SDXL derivative despite a generic ar
     family: 'illustrious',
     status: 'ready',
   });
+});
+it('deletes a model while the engine is running, and still refuses folder changes', async () => {
+  const f = await fixture({
+    assertChangesAllowed: () => {
+      throw new Error('Stop the image engine before changing model folders.');
+    },
+    assertDeleteAllowed: () => {},
+  });
+  await expect(
+    f.locations.moveModel({
+      modelId: f.asset.id,
+      expectedSha256: f.asset.sha256!,
+      destinationFolder: '',
+      filename: 'Renamed.safetensors',
+    }),
+  ).rejects.toThrow('Stop the image engine');
+  const recycled = path.join(f.root, 'fixture-recycled.safetensors');
+  await f.locations.deleteModel({ modelId: f.asset.id, expectedSha256: f.asset.sha256! }, p => fs.rename(p, recycled));
+  await f.models.refresh();
+  expect(f.models.assets.find(a => a.id === f.asset.id)).toBeUndefined();
 });
