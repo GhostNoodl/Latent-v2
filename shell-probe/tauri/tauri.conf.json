@@ -1,0 +1,8 @@
+{
+  "productName": "latent-shell-probe",
+  "version": "0.0.0",
+  "identifier": "studio.latent.shellprobe",
+  "build": { "frontendDist": "../dist-probe" },
+  "app": { "windows": [{ "title": "Latent v2", "width": 1500, "height": 980 }], "security": { "csp": null } },
+  "bundle": { "active": false, "icon": ["icons/icon.ico"] }
+}

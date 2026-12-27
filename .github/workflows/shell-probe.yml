@@ -1,0 +1,46 @@
+name: Shell probe (experiment)
+on:
+  push:
+    branches: [claude/project-thread-g305t8]
+permissions:
+  contents: read
+jobs:
+  measure:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - run: npm run build
+      - name: Stand-in page and a seeded studio
+        shell: bash
+        run: |
+          node shell-probe/prepare.cjs
+          npx esbuild shell-probe/seed.ts --bundle --platform=node --external:sharp --outfile=node_modules/.seed.cjs
+          node node_modules/.seed.cjs 'D:\seeded\big' 2500
+          node node_modules/.seed.cjs 'D:\seeded\empty' 0
+      - name: Build the Tauri window
+        run: cargo build --release --manifest-path shell-probe/tauri/Cargo.toml --features tauri/custom-protocol
+      - name: Measure
+        shell: bash
+        env:
+          LATENT_NO_AUTOSTART: '1'
+        run: |
+          E=node_modules/electron/dist/electron.exe
+          T=shell-probe/tauri/target/release/latent-shell-probe.exe
+          ls -la $T; du -sm node_modules/electron/dist
+          node shell-probe/measure.mjs warmup 1 $E shell-probe/electron
+          node shell-probe/measure.mjs warmup 1 $T
+          node shell-probe/measure.mjs electron-shell 3 $E shell-probe/electron
+          node shell-probe/measure.mjs tauri-shell 3 $T
+          LATENT_DATA_ROOT='D:\seeded\empty' node shell-probe/measure.mjs latent-empty 2 $E .
+          LATENT_DATA_ROOT='D:\seeded\big' node shell-probe/measure.mjs latent-2500 3 $E .
