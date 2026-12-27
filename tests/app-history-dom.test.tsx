@@ -69,7 +69,6 @@ function record(id: string, prompt: string): GenerationRecord {
     height: 1216,
     checkpoint,
     loras: [{ ...lora, weight: 0.7, clipWeight: 0.4 }],
-    workflow: {},
     workflowVersion: 'sdxl-txt2img@1',
     backendVersion: 'fixture',
     appVersion: 'fixture',

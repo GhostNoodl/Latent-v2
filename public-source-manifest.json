@@ -973,6 +973,10 @@
       "to": "tests/face-detector-verify.test.ts"
     },
     {
+      "from": "tests/job-look-ahead.test.ts",
+      "to": "tests/job-look-ahead.test.ts"
+    },
+    {
       "from": "tests/job-queue-wake.test.ts",
       "to": "tests/job-queue-wake.test.ts"
     },
