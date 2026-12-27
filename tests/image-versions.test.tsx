@@ -21,7 +21,6 @@ function record(id: string, minute: number, extra: Partial<GenerationRecord> = {
     width: 512,
     height: 512,
     loras: [],
-    workflow: {},
     workflowVersion: 'fixture',
     backendVersion: 'fixture',
     appVersion: 'fixture',

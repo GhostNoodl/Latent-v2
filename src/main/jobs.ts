@@ -17,6 +17,7 @@ import type {
   GenerationDraft,
   GenerationJob,
   GenerationRecord,
+  StoredGenerationRecord,
   ModelAsset,
   StudioJob,
   VideoJob,
@@ -133,7 +134,7 @@ interface ExecutionContext {
   cropInpaint?: CropInpaintPlan;
   inpaintStudio?: InpaintStudioPlan;
   runtimeIdentity?: RuntimeIdentitySnapshot;
-  controlNet?: GenerationRecord['controlNet'];
+  controlNet?: StoredGenerationRecord['controlNet'];
   dynamicPromptRecipe?: GenerationRecord['dynamicPromptRecipe'];
   advancedImage?: AdvancedImagePlan;
   imageInput?: GenerationRecord['imageInput'];
@@ -150,6 +151,11 @@ interface QueueResponse {
   queue_running: unknown[][];
   queue_pending: unknown[][];
 }
+/** What the engine can run and which files it sees, from /object_info. */
+type EngineNodes = Record<
+  string,
+  { input?: { required?: Record<string, unknown[]>; optional?: Record<string, unknown[]> } }
+>;
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 function faceSeeds(base: string, count: number) {
   return Array.from({ length: count }, (_, index) =>
@@ -198,6 +204,11 @@ export class JobService {
   /** A wake that arrived mid-tick; the tick re-runs as soon as it finishes instead of waiting for the timer. */
   private tickAgain = false;
   private preparing = 0;
+  /**
+   * The slow lookups for the next picture, made while the current one is still running: the engine's
+   * node list and a model folder scan. Together they used to leave the GPU idle for about half a second.
+   */
+  private ahead?: { during: string; url: string | null; nodes: Promise<EngineNodes> };
   private maintenance = false;
   private disposed = false;
   private clientId = randomUUID();
@@ -271,6 +282,7 @@ export class JobService {
     this.maintenance = true;
     try {
       if (this.polling) await new Promise<void>(resolve => this.drainWaiters.push(resolve));
+      this.ahead = undefined;
       return await operation();
     } finally {
       this.maintenance = false;
@@ -310,7 +322,7 @@ export class JobService {
   }
   async controlMapPath(recordId: string): Promise<string> {
     if (!/^[a-f0-9]{32}$/.test(recordId)) throw new Error('The control picture is missing.');
-    const record = this.store.record(recordId);
+    const record = this.store.storedRecord(recordId);
     const map = record?.controlNet?.map;
     if (!record || !map) throw new Error('The control picture is missing or broken.');
     const output = this.controlOutput({ id: record.jobId, draft: record.draft }, record);
@@ -1382,7 +1394,46 @@ export class JobService {
       }
     });
   }
-  private async preflight(context: ExecutionContext, job: GenerationJob) {
+  /** Starts the next picture's lookups once per running job, if anything is waiting to follow it. */
+  private lookAhead(active: StudioJob) {
+    if (this.ahead?.during === active.id || active.queueState !== 'running') return;
+    const waiting =
+      this.items.some(job => job.status === 'queued' && !isVideoJob(job)) ||
+      (!isVideoJob(active) && Boolean(active.draft.autoFace));
+    if (!waiting) return;
+    const nodes = Promise.all([this.request<EngineNodes>('/object_info'), this.models.refresh()]).then(
+      ([found]) => found,
+    );
+    // Not awaited until the next job; a failure just means that job looks things up itself.
+    nodes.catch(() => {});
+    this.ahead = { during: active.id, url: this.backend.getUrl(), nodes };
+  }
+  /** The lookups made during the last job, for one use. Empty when they failed or the engine restarted since. */
+  private async takeAhead(): Promise<EngineNodes | undefined> {
+    const ahead = this.ahead;
+    this.ahead = undefined;
+    if (!ahead || ahead.url !== this.backend.getUrl()) return undefined;
+    return ahead.nodes.catch(() => undefined);
+  }
+  /** Reads a queued picture's recipe and checks it against the engine, ready to submit. */
+  private async prepareSubmission(job: GenerationJob): Promise<ExecutionContext> {
+    const check = async (nodes?: EngineNodes) => {
+      const context = this.context(job.id);
+      this.outputs(job, context);
+      this.controlOutput(job, context);
+      await this.preflight(context, job, nodes);
+      return context;
+    };
+    const nodes = await this.takeAhead();
+    if (nodes)
+      try {
+        return await check(nodes);
+      } catch {
+        // The early look may predate a file that was just added, so only a fresh one can fail the job.
+      }
+    return check();
+  }
+  private async preflight(context: ExecutionContext, job: GenerationJob, nodes?: EngineNodes) {
     context.workflow = canonicalModelPaths(context.workflow);
     const verifiedImages = new Map<string, Set<string>>();
     const verifiedImage = (className: string, filename: string) => {
@@ -1438,7 +1489,7 @@ export class JobService {
       if (actual.sha256 !== expected.sha256 || actual.filename !== expected.filename)
         throw new Error('The control model file changed after this was queued. Try again.');
     }
-    if (context.checkpoint || context.loras.length) await this.models.refresh();
+    if (!nodes && (context.checkpoint || context.loras.length)) await this.models.refresh();
     if (context.checkpoint || context.loras.length)
       await this.models.verifyExternalModels?.([
         ...(context.checkpoint ? [context.checkpoint.id] : []),
@@ -1591,10 +1642,7 @@ export class JobService {
       if (actual.sha256 !== expected.sha256 || actual.filename !== expected.filename)
         throw new Error('The upscaler file changed after this was queued. Try again.');
     }
-    const objects =
-      await this.request<
-        Record<string, { input?: { required?: Record<string, unknown[]>; optional?: Record<string, unknown[]> } }>
-      >('/object_info');
+    const objects = nodes ?? (await this.request<EngineNodes>('/object_info'));
     if (context.qwenEdit) {
       if (!this.qwenEditAssets) throw new Error('Qwen Edit isn’t ready. Restart Latent and try again.');
       const expected = this.frozenQwenPlan(job, context);
@@ -1704,6 +1752,7 @@ export class JobService {
       this.connect();
       const activity = this.activity ? await this.activity.refresh() : undefined;
       if (this.backend.status().state !== 'ready') {
+        this.ahead = undefined;
         for (const item of this.items.filter(job => job.status === 'running'))
           if (item.queueState !== 'unknown' || item.previewUrl) {
             item.queueState = 'unknown';
@@ -1725,13 +1774,17 @@ export class JobService {
             this.save(active);
           }
         }
+        this.lookAhead(active);
         if (isVideoJob(active)) await this.reconcileVideo(active);
         else await this.reconcile(active);
         // Submit the next queued job straight away rather than on the next timer tick.
         if (active.status !== 'running') this.tickAgain = true;
         return;
       }
-      if (activity && (activity.state !== 'ready' || activity.foreignRunning || activity.foreignPending)) return;
+      if (activity && (activity.state !== 'ready' || activity.foreignRunning || activity.foreignPending)) {
+        this.ahead = undefined;
+        return;
+      }
       if (this.faceDetailerService)
         await processAutomaticFace({
           jobs: () => this.items,
@@ -1765,17 +1818,18 @@ export class JobService {
           enqueue: draft => this.enqueue(draft),
         });
       const next = this.list().find(job => job.status === 'queued');
-      if (!next) return;
+      if (!next) {
+        // Nothing followed that picture; whatever comes later should see the engine as it is then.
+        this.ahead = undefined;
+        return;
+      }
       const job = this.items.find(item => item.id === next.id)!;
       let context: ExecutionContext | VideoQueueContext;
       try {
         if (isVideoJob(job)) {
           context = await this.videoQueue!.revalidate(job, this.videoContext(job), this.shutdown.signal);
         } else {
-          context = this.context(job.id);
-          this.outputs(job, context);
-          this.controlOutput(job, context);
-          await this.preflight(context, job);
+          context = await this.prepareSubmission(job);
         }
       } catch (error) {
         if (this.disposed || job.status !== 'queued') return;
@@ -2702,7 +2756,7 @@ export class JobService {
         record.controlNet.map.filename === context.controlNet.map.filename
       )
         continue;
-      const linked = { ...record, controlNet: structuredClone(context.controlNet) };
+      const linked = { ...this.store.storedRecord(record.id)!, controlNet: structuredClone(context.controlNet) };
       await this.saveRecordFile(linked, containedPath(this.paths.outputs, record.filename));
       this.store.saveRecord(linked);
     }
@@ -2726,7 +2780,7 @@ export class JobService {
         record => record.outputRole === 'base' && record.outputBatchIndex === final.outputBatchIndex,
       );
       if (!base || final.baseRecordId === base.id) continue;
-      const linked = { ...final, baseRecordId: base.id };
+      const linked = { ...this.store.storedRecord(final.id)!, baseRecordId: base.id };
       await this.saveRecordFile(linked, containedPath(this.paths.outputs, final.filename));
       this.store.saveRecord(linked);
     }
@@ -2738,7 +2792,10 @@ export class JobService {
       if (!record.facePass || record.facePass.index === 0) continue;
       const parent = records.find(item => item.facePass?.index === record.facePass!.index - 1);
       if (!parent || record.facePass.parentRecordId === parent.id) continue;
-      const linked = { ...record, facePass: { ...record.facePass, parentRecordId: parent.id } };
+      const linked = {
+        ...this.store.storedRecord(record.id)!,
+        facePass: { ...record.facePass, parentRecordId: parent.id },
+      };
       await this.saveRecordFile(linked, containedPath(this.paths.outputs, linked.filename));
       this.store.saveRecord(linked);
     }
@@ -2780,7 +2837,7 @@ export class JobService {
         );
     }
   }
-  private async saveRecordFile(record: GenerationRecord, full: string) {
+  private async saveRecordFile(record: StoredGenerationRecord, full: string) {
     const sidecar = `${full}.latent.json`;
     const staging = `${sidecar}.tmp`;
     await fs.writeFile(staging, JSON.stringify(record, null, 2));
@@ -2855,7 +2912,7 @@ export class JobService {
       throw new Error('The engine returned duplicate images for a single output batch position.');
     if (context.cropInpaint) await this.preserveCropOutput(context, decoded!, bytes, full);
     const faceOutput = context.faceDetailer ? (output as FaceRefinementOutput) : undefined;
-    const record: GenerationRecord = {
+    const record: StoredGenerationRecord = {
       faceDetailer: context.faceDetailer,
       facePass: faceOutput
         ? {

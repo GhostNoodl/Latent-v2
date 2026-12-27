@@ -1,6 +1,6 @@
 {
   "name": "latent-v2",
-  "version": "0.2.73",
+  "version": "0.2.74",
   "private": true,
   "description": "A local desktop image studio with a separately managed ComfyUI backend",
   "type": "module",

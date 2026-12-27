@@ -715,7 +715,7 @@ export class SourceImageService {
 
   async resolve(id: string): Promise<ResolvedSourceImage> {
     if (typeof id !== 'string' || !SOURCE_ID.test(id)) throw new Error('Invalid source image ID.');
-    const source = this.list().sources.find(item => item.id === id);
+    const source = structuredClone(this.view().sources.find(item => item.id === id));
     if (!source) throw new Error('This source image is no longer registered.');
     await this.assertManagedDirectory(false);
     const originalPath = path.join(this.directory, id, `original.${extensions[source.original.mimeType]}`);
@@ -803,7 +803,7 @@ export class SourceImageService {
 
   async resolveMask(id: string): Promise<ResolvedSourceMask> {
     if (typeof id !== 'string' || !MASK_ID.test(id)) throw new Error('Invalid source mask ID.');
-    const mask = this.list().masks.find(item => item.id === id);
+    const mask = structuredClone(this.view().masks.find(item => item.id === id));
     if (!mask) throw new Error('This source mask is no longer registered.');
     const { source } = await this.resolve(mask.sourceId);
     const filename = path.join(this.directory, mask.id, 'mask.png');

@@ -7,7 +7,7 @@ import { SourceImageService } from '../src/main/source-images';
 import { StudioStore } from '../src/main/store';
 import { createPaths, inside } from '../src/main/paths';
 import { savedSources, type SourceImageAsset } from '../src/shared/source-types';
-import type { AppPaths, GenerationRecord } from '../src/shared/types';
+import type { AppPaths, StoredGenerationRecord } from '../src/shared/types';
 
 const png = (shade = 240) => {
   const image = new PNG({ width: 64, height: 64 });
@@ -37,7 +37,7 @@ describe('saved sources list', () => {
     const filename = `${id}.png`;
     await fs.mkdir(paths.outputs, { recursive: true });
     await fs.writeFile(path.join(paths.outputs, filename), png(shade));
-    store.saveRecord({ id, jobId: 'job', createdAt: new Date().toISOString(), filename } as GenerationRecord);
+    store.saveRecord({ id, jobId: 'job', createdAt: new Date().toISOString(), filename } as StoredGenerationRecord);
     return path.join(paths.outputs, filename);
   }
 

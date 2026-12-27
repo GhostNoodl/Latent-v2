@@ -2,7 +2,14 @@ import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 import { DEFAULT_DRAFT, DEFAULT_SETTINGS } from '../shared/defaults';
 import { draftSchema, parseSettingsPatch, settingsSchema } from '../shared/validation';
-import type { AppSettings, GenerationDraft, StudioJob, GenerationRecord, Preset } from '../shared/types';
+import type {
+  AppSettings,
+  GenerationDraft,
+  StudioJob,
+  GenerationRecord,
+  Preset,
+  StoredGenerationRecord,
+} from '../shared/types';
 import { redactDynamicPromptDraft } from '../shared/dynamic-prompt-recipe';
 import { restoreTriggerResolution } from '../shared/trigger-resolution';
 import { previewSelectionIdSchema } from '../shared/history-selection';
@@ -22,6 +29,9 @@ function encodeReceipt(value: unknown): string {
   if (encoded === undefined) throw new Error('A serializable job execution receipt is required.');
   return encoded;
 }
+/** The engine graphs inside a saved record. They stay in the database and are read only when a record is saved again. */
+const WITHOUT_GRAPHS =
+  "json_remove(value,'$.workflow','$.advancedImage.workflow','$.controlNet.plan.workflow','$.qwenEdit.plan.workflow')";
 /** Tests freeze cached rows so any caller that edits a shared record fails loudly instead of corrupting the cache. */
 const freezeCached = Boolean(process.env.VITEST);
 function deepFreeze<T>(value: T): T {
@@ -42,6 +52,8 @@ export class StudioStore {
   };
   /** Engine fingerprints by hash. Thousands of images share a handful, so each is stored and parsed once. */
   private identityData = new Map<string, unknown>();
+  /** Checkpoints, LoRAs and other parts that thousands of pictures repeat word for word, held once each. */
+  private repeated = new Map<string, unknown>();
   private settingsCache?: AppSettings;
   private presetCache?: Preset[];
   /** Bumps whenever the image library changes, so callers can skip work when it has not. */
@@ -229,11 +241,19 @@ export class StudioStore {
     }
     return [...(cache.byJob.get(jobId) ?? [])];
   }
+  /** One whole saved record with its engine graphs, straight from the database. The caller owns the copy. */
+  storedRecord(id: string): StoredGenerationRecord | undefined {
+    const row = this.db.prepare('SELECT value FROM records WHERE id=?').get(id);
+    return row ? (this.decodeRecord(String(row.value)) as StoredGenerationRecord) : undefined;
+  }
   private loadRecords() {
     if (!this.recordCache) {
-      const rows = this.db.prepare('SELECT id,created_at,value FROM records ORDER BY created_at DESC, id DESC').all();
-      const list = rows.map(row => this.decodeRecord(String(row.value)));
-      this.shareRecordIdentities(rows, list);
+      this.shareRecordIdentities();
+      const rows = this.db
+        .prepare(`SELECT id,created_at,${WITHOUT_GRAPHS} AS value FROM records ORDER BY created_at DESC, id DESC`)
+        .all();
+      const list = rows.map(row => this.shareRepeats(this.decodeRecord(String(row.value))));
+      this.useSharedIdentityObjects(list);
       if (freezeCached) for (const record of list) deepFreeze(record);
       this.recordCache = {
         list,
@@ -242,6 +262,26 @@ export class StudioStore {
       };
     }
     return this.recordCache;
+  }
+  /** Swaps a listed record's repeated parts for one shared copy. Sending the list to the window keeps the sharing. */
+  private shareRepeats(record: GenerationRecord): GenerationRecord {
+    const share = <T>(value: T): T => {
+      if (!value || typeof value !== 'object') return value;
+      const text = JSON.stringify(value);
+      if (!this.repeated.has(text)) this.repeated.set(text, value);
+      return this.repeated.get(text) as T;
+    };
+    record.checkpoint = share(record.checkpoint);
+    if (Array.isArray(record.loras)) record.loras = record.loras.map(share);
+    const { draft, dynamicPromptRecipe: recipe } = record;
+    if (!draft) return record;
+    draft.regionalPrompts = share(draft.regionalPrompts);
+    draft.triggerWords = share(draft.triggerWords);
+    draft.assetHashes = share(draft.assetHashes);
+    // The same wildcard choices are saved on the draft and on the picture.
+    const frozen = draft.dynamicPrompts?.frozen;
+    if (frozen && recipe && JSON.stringify(frozen) === JSON.stringify(recipe)) draft.dynamicPrompts!.frozen = recipe;
+    return record;
   }
   previewSelectionId(): string | null {
     const parsed = previewSelectionIdSchema.safeParse(this.getState('preview.selectedRecordId', null));
@@ -257,7 +297,7 @@ export class StudioStore {
    * Each image used to carry its own 5–6 KB copy of the engine fingerprint, about a third of the
    * library. The fingerprint now lives once in runtime_identities and records point at it by hash.
    */
-  private encodeRecord(record: GenerationRecord): string {
+  private encodeRecord(record: StoredGenerationRecord): string {
     const identity = record.runtimeIdentity;
     if (!identity?.data || typeof identity.sha256 !== 'string') return JSON.stringify(record);
     const data = JSON.stringify(identity.data);
@@ -286,11 +326,10 @@ export class StudioStore {
     return this.identityData.get(sha256);
   }
   /** One-time move of older records' inline fingerprints into the shared table. */
-  private shareRecordIdentities(rows: Record<string, unknown>[], list: GenerationRecord[]) {
-    if (this.getState('records.sharedIdentities', false)) {
-      this.useSharedIdentityObjects(list);
-      return;
-    }
+  private shareRecordIdentities() {
+    if (this.getState('records.sharedIdentities', false)) return;
+    const rows = this.db.prepare('SELECT id,value FROM records ORDER BY created_at DESC, id DESC').all();
+    const list = rows.map(row => this.decodeRecord(String(row.value)) as StoredGenerationRecord);
     this.jobTransaction(() => {
       // Where one hash was saved with differing bytes, the most common version becomes the shared one.
       const counts = new Map<string, Map<string, number>>();
@@ -313,7 +352,6 @@ export class StudioStore {
       });
       this.setState('records.sharedIdentities', true);
     });
-    this.useSharedIdentityObjects(list);
   }
   /** Records with the same fingerprint share one object, which also keeps window updates small. */
   private useSharedIdentityObjects(list: GenerationRecord[]) {
@@ -321,11 +359,12 @@ export class StudioStore {
       const identity = record.runtimeIdentity;
       if (!identity?.data) continue;
       const shared = this.sharedIdentity(identity.sha256);
+      if (shared === identity.data) continue;
       if (shared !== undefined && JSON.stringify(shared) === JSON.stringify(identity.data))
         record.runtimeIdentity = { ...identity, data: shared as typeof identity.data };
     }
   }
-  saveRecord(record: GenerationRecord) {
+  saveRecord(record: StoredGenerationRecord) {
     const encoded = this.encodeRecord(record);
     this.db
       .prepare(
@@ -336,7 +375,8 @@ export class StudioStore {
     const cache = this.recordCache;
     if (!cache) return;
     // A private copy, so later edits to the caller's object cannot leak into the cache.
-    const cached = this.decodeRecord(encoded);
+    const saved = this.db.prepare(`SELECT ${WITHOUT_GRAPHS} AS value FROM records WHERE id=?`).get(record.id)!;
+    const cached = this.shareRepeats(this.decodeRecord(String(saved.value)));
     cache.byJob = undefined;
     if (freezeCached) deepFreeze(cached);
     const existing = cache.byId.get(record.id);

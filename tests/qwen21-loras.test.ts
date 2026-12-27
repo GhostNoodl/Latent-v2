@@ -223,7 +223,7 @@ it('reuses a recipe with the same LoRAs, weights and files', () => {
     id: 'a'.repeat(32),
     actualSeed: '7',
     qwenEdit: { plan, lineage: { conversationId: draft.id, branchId: draft.branchId, version: 1 } },
-  } as GenerationRecord);
+  } as unknown as GenerationRecord);
   expect(replay.loras).toEqual(loras.map(({ modelId, weight }) => ({ modelId, weight })));
   expect(replay.frozenRecipe?.loras).toEqual(loras.map(({ modelId, weight, sha256 }) => ({ modelId, weight, sha256 })));
   expect(

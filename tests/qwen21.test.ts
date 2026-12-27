@@ -89,7 +89,7 @@ it('replays creation and references without turning them into Lightning edits', 
       id: 'a'.repeat(32),
       actualSeed: '123',
       qwenEdit: { plan, lineage: { conversationId: draft.id, branchId: draft.branchId, version: 1 } },
-    } as GenerationRecord;
+    } as unknown as GenerationRecord;
     const replay = qwenReplayDraft(record);
     expect(
       qwenConversationSchema.safeParse({ schemaVersion: 1, activeConversationId: replay.id, conversations: [replay] })

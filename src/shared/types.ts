@@ -308,21 +308,25 @@ export function isImageJob(job: StudioJob): job is GenerationJob {
 export function isVideoJob(job: StudioJob): job is VideoJob {
   return job.kind === 'video';
 }
+/**
+ * A saved picture as the library and the window hold it. The engine graphs it was made with stay on
+ * disk (see StoredGenerationRecord): nothing shows them, and they are most of a record's size.
+ */
 export interface GenerationRecord {
   faceDetailer?: FaceDetailerRecipe;
   facePass?: { index: number; faceId: string; seed: string; parentRecordId?: string; parentOutputNodeId?: string };
   ipAdapter?: IPAdapterPlan;
   ipAdapterSource?: SourceImageAsset;
   regionalPrompts?: RegionalPromptPlan;
-  qwenEdit?: QwenEditRecord;
+  qwenEdit?: Omit<QwenEditRecord, 'plan'> & { plan: Omit<QwenEditRecord['plan'], 'workflow'> };
   imageModel?: import('./image-models').ImageModelBundle;
   cropInpaint?: CropInpaintPlan;
   /** Inpaint studio crop and working size. */
   inpaintStudio?: import('./inpaint-studio').InpaintStudioPlan;
   runtimeIdentity?: RuntimeIdentitySnapshot;
-  controlNet?: { plan: ControlNetPlan; map?: RetainedControlMap };
+  controlNet?: { plan: Omit<ControlNetPlan, 'workflow'>; map?: RetainedControlMap };
   dynamicPromptRecipe?: DynamicPromptRecipe;
-  advancedImage?: AdvancedImagePlan;
+  advancedImage?: Omit<AdvancedImagePlan, 'workflow'>;
   outputRole?: 'base' | 'face-pass' | 'final';
   outputNodeId?: string;
   outputBatchIndex?: number;
@@ -340,11 +344,17 @@ export interface GenerationRecord {
   height: number;
   checkpoint?: ModelAsset;
   loras: Array<ModelAsset & { weight: number; clipWeight: number }>;
-  workflow: ComfyWorkflow;
   workflowVersion: string;
   backendVersion: string;
   appVersion: string;
   durationMs: number;
+}
+/** The whole saved record, engine graphs included. Anything that saves a record needs this one. */
+export interface StoredGenerationRecord extends GenerationRecord {
+  workflow: ComfyWorkflow;
+  qwenEdit?: QwenEditRecord;
+  controlNet?: { plan: ControlNetPlan; map?: RetainedControlMap };
+  advancedImage?: AdvancedImagePlan;
 }
 export interface DownloadStatus {
   id: string;
