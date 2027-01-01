@@ -69,6 +69,7 @@ import { WildcardStore } from './wildcards';
 import { ControlNetService } from './controlnet';
 import { CollectionService } from './collections';
 import { ModelLocationService } from './model-locations';
+import { skippedModelsMessage } from '../shared/model-locations';
 import { QwenEditAssetsService } from './qwen-edit-assets';
 import { ImageModelAssetsService } from './image-model-assets';
 import { FaceDetailerService } from './face-detailer';
@@ -1511,6 +1512,8 @@ async function initialize() {
   });
   try {
     await modelLocations.initialize();
+    const skipped = skippedModelsMessage(modelLocations.skippedModelFiles(), 20);
+    if (skipped) void desktopLog(skipped);
   } catch (error) {
     void desktopLog(`Model folders need attention: ${errorMessage(error)}`);
   }

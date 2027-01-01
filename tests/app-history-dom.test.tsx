@@ -1151,3 +1151,14 @@ describe('Create with a newer image model', () => {
     expect(host.querySelector('.dock-chip-lora')).not.toBeNull();
   });
 });
+it('names a skipped linked model in a dismissable error message, once per set of files', async () => {
+  const skippedFiles = [{ kind: 'checkpoint', filename: 'shared.safetensors', folder: 'checkpoints' }];
+  const changed = { modelLocations: { folders: [], bindings: [], skippedFiles } } as any;
+  await render();
+  expect(host.querySelector('.toast')).toBeNull();
+  await act(async () => snapshotReceiver(changed));
+  expect(host.querySelector('.toast.error[role="alert"]')?.textContent).toContain('shared.safetensors (checkpoints)');
+  await click(host.querySelector<HTMLButtonElement>('.toast [aria-label="Dismiss message"]')!);
+  await act(async () => snapshotReceiver(structuredClone(changed)));
+  expect(host.querySelector('.toast')).toBeNull();
+});

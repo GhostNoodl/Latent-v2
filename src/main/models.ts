@@ -452,6 +452,10 @@ export class ModelService {
     const bindings = this.locations?.scanBindings() ?? [];
     const external = (await this.locations?.scanExternalModels?.()) ?? [];
     const key = (value: string) => (process.platform === 'win32' ? value.toLowerCase() : value);
+    // Named for the user by the location registry; listing them here would offer files it refused.
+    const skipped = new Set(
+      (this.locations?.skippedModelFiles?.() ?? []).map(file => key(`${file.folder}:${file.filename}`)),
+    );
     const bindingPaths = new Map(bindings.map(binding => [key(`${binding.kind}:${binding.relativePath}`), binding]));
     const reservedPaths = new Set(
       bindings.flatMap(binding => binding.aliases.map(alias => key(`${binding.kind}:${alias}`))),
@@ -468,6 +472,7 @@ export class ModelService {
           }
           if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.safetensors')) continue;
           const filename = path.relative(base, full).replaceAll('\\', '/');
+          if (skipped.has(key(`${kind === 'checkpoint' ? 'checkpoints' : 'loras'}:${filename}`))) continue;
           const binding = bindingPaths.get(key(`${kind}:${filename}`));
           if (!binding && reservedPaths.has(key(`${kind}:${filename}`))) {
             await fsp.appendFile(
