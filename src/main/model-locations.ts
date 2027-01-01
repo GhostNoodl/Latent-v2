@@ -135,6 +135,7 @@ export class ModelLocationService implements ModelLocationLookup {
         changeBlockedReason: this.options.changeBlockedReason?.(),
         error: this.lastError ?? external.error,
         externalRoots: external.roots,
+        skippedFiles: [...this.external.skipped()],
       };
     } catch (error) {
       return {
@@ -184,7 +185,13 @@ export class ModelLocationService implements ModelLocationLookup {
     await this.external.assertDestinationAvailable(kind, relativePath);
   }
   async scanExternalModels() {
-    return this.external.scan();
+    const before = JSON.stringify(this.external.skipped());
+    const files = await this.external.scan();
+    if (JSON.stringify(this.external.skipped()) !== before) this.changed();
+    return files;
+  }
+  skippedModelFiles() {
+    return this.external.skipped();
   }
   async verifyExternalModels(modelIds: readonly string[]) {
     this.readyIndex();

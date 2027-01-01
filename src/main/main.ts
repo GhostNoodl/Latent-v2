@@ -37,8 +37,7 @@ import {
   shell,
 } from 'electron';
 import { copyFileToClipboard, copyStudioText } from './clipboard';
-import { ThumbnailCache, isCivitaiImageUrl, thumbnailSource } from './thumbnails';
-import { isNonPublicHost } from './network-hosts';
+import { ThumbnailCache, fetchPreview, isCivitaiImageUrl, thumbnailSource } from './thumbnails';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs/promises';
@@ -69,6 +68,7 @@ import { WildcardStore } from './wildcards';
 import { ControlNetService } from './controlnet';
 import { CollectionService } from './collections';
 import { ModelLocationService } from './model-locations';
+import { skippedModelsMessage } from '../shared/model-locations';
 import { QwenEditAssetsService } from './qwen-edit-assets';
 import { ImageModelAssetsService } from './image-model-assets';
 import { FaceDetailerService } from './face-detailer';
@@ -537,22 +537,9 @@ function watchOutputs() {
     // Window focus still re-checks when the folder cannot be watched.
   }
 }
-/** Follows at most three redirects by hand so a preview link can't be bounced to the user's own network. */
-async function fetchPreview(url: string): Promise<Response> {
-  let current = url;
-  for (let hop = 0; hop < 4; hop++) {
-    const target = new URL(current);
-    if (target.protocol !== 'https:' || isNonPublicHost(target.hostname)) throw new Error('Preview link refused.');
-    const response = await net.fetch(current, { redirect: 'manual', credentials: 'omit' });
-    const next = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-    if (!next) return response;
-    current = new URL(next, current).toString();
-  }
-  throw new Error('Too many redirects for this preview.');
-}
 const thumbnails = new ThumbnailCache(path.join(paths.cache, 'thumbnails'), {
   outputPath: id => outputPath(id),
-  fetchRemote: fetchPreview,
+  fetchRemote: url => fetchPreview(url),
 });
 /** Makes small copies of every model's Civitai preview in the background, so pickers open with pictures ready. */
 function warmModelThumbnails() {
@@ -1511,6 +1498,8 @@ async function initialize() {
   });
   try {
     await modelLocations.initialize();
+    const skipped = skippedModelsMessage(modelLocations.skippedModelFiles(), 20);
+    if (skipped) void desktopLog(skipped);
   } catch (error) {
     void desktopLog(`Model folders need attention: ${errorMessage(error)}`);
   }
@@ -1622,6 +1611,8 @@ async function initialize() {
   telegram.start();
   phone.start();
   runtimeCoordinator.finishStartup();
+  // Known previews first: looking up new models can take a while and must not hold these back.
+  warmModelThumbnails();
   void civitai.autoMetadata().finally(warmModelThumbnails);
   runtimeUpdateTimer = setInterval(() => {
     void automaticRuntimeCheck().catch(() => undefined);

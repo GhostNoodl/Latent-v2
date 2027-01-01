@@ -7,6 +7,7 @@ import { StudioStore } from '../src/main/store';
 import { ModelService } from '../src/main/models';
 import { ModelLocationService, type ModelLocationOptions } from '../src/main/model-locations';
 import { availableModelFilename, cleanModelFilename } from '../src/shared/model-names';
+import { skippedModelsMessage } from '../src/shared/model-locations';
 const fixtures: Array<{ root: string; store: StudioStore }> = [];
 afterEach(async () => {
   for (const f of fixtures.splice(0)) {
@@ -131,4 +132,103 @@ it('deletes a model while the engine is running, and still refuses folder change
   await f.locations.deleteModel({ modelId: f.asset.id, expectedSha256: f.asset.sha256! }, p => fs.rename(p, recycled));
   await f.models.refresh();
   expect(f.models.assets.find(a => a.id === f.asset.id)).toBeUndefined();
+});
+async function twoModels(options: { external?: boolean } = {}) {
+  const f = await fixture();
+  const loras = path.join(f.paths.models, 'loras');
+  // Installed Qwen Edit LoRAs are what makes Latent check its own model folders.
+  await fs.mkdir(path.join(f.paths.models, 'qwen-edit-loras'));
+  await fs.copyFile(f.original, path.join(loras, 'plain.safetensors'));
+  const elsewhere = await fs.mkdtemp(path.join(os.tmpdir(), 'latent-elsewhere-'));
+  try {
+    if (options.external) {
+      await fs.copyFile(f.original, path.join(elsewhere, 'reused.safetensors'));
+      await fs.copyFile(f.original, path.join(elsewhere, 'shared.safetensors'));
+      await fs.link(path.join(elsewhere, 'shared.safetensors'), path.join(f.root, 'other-name.safetensors'));
+    } else await fs.link(f.original, path.join(elsewhere, 'other-name.safetensors'));
+  } catch (error) {
+    await fs.rm(elsewhere, { recursive: true, force: true });
+    throw error;
+  }
+  return { ...f, loras, elsewhere };
+}
+it('skips a private model linked elsewhere, names it, and keeps the engine and other models working', async () => {
+  const f = await twoModels();
+  try {
+    const locations = new ModelLocationService(f.paths, f.store, f.models, { assertChangesAllowed: () => {} });
+    const snapshot = await locations.initialize();
+    expect(snapshot.error).toBeUndefined();
+    expect(snapshot.skippedFiles).toEqual([{ kind: 'lora', filename: f.asset.filename, folder: 'loras' }]);
+    await expect(locations.backendRoots()).resolves.toEqual([]);
+    await f.models.refresh();
+    expect(f.models.assets.map(a => a.filename)).toEqual(['plain.safetensors']);
+    // The engine still sees the skipped file, so its name stays taken.
+    await fs.copyFile(f.original, path.join(f.paths.models, 'qwen-edit-loras', f.asset.filename));
+    await expect(locations.backendRoots()).rejects.toThrow('collision');
+    await fs.rm(path.join(f.paths.models, 'qwen-edit-loras', f.asset.filename));
+    // A separate copy brings it back without a restart.
+    await fs.copyFile(f.original, `${f.original}.copy`);
+    await fs.rename(`${f.original}.copy`, f.original);
+    await f.models.refresh();
+    expect(locations.snapshot().skippedFiles).toEqual([]);
+    expect(f.models.assets.find(a => a.id === f.asset.id)?.status).toBe('ready');
+  } finally {
+    await fs.rm(f.elsewhere, { recursive: true, force: true });
+  }
+});
+it('tells the window when a file becomes linked while Latent is open', async () => {
+  const f = await twoModels({ external: true });
+  try {
+    let changes = 0;
+    const locations = new ModelLocationService(
+      f.paths,
+      f.store,
+      f.models,
+      { assertChangesAllowed: () => {} },
+      () => changes++,
+    );
+    await locations.initialize();
+    await f.models.refresh();
+    changes = 0;
+    await f.models.refresh();
+    expect(changes).toBe(0);
+    await fs.link(f.original, path.join(f.elsewhere, 'late-link.safetensors'));
+    await f.models.refresh();
+    expect(changes).toBe(1);
+    expect(locations.snapshot().skippedFiles).toHaveLength(1);
+  } finally {
+    await fs.rm(f.elsewhere, { recursive: true, force: true });
+  }
+});
+it('registers a reused folder around a linked file, and marks a known model missing once it is linked', async () => {
+  const f = await twoModels({ external: true });
+  try {
+    const snapshot = await f.locations.registerExternalRoot('lora', f.elsewhere);
+    const folder = path.basename(f.elsewhere);
+    expect(snapshot.externalRoots).toMatchObject([{ active: true, modelCount: 1, error: undefined }]);
+    expect(snapshot.skippedFiles).toEqual([{ kind: 'lora', filename: 'shared.safetensors', folder }]);
+    await f.models.refresh();
+    const reused = f.models.assets.find(a => a.filename === 'reused.safetensors')!;
+    expect(reused.status).toBe('ready');
+    expect(f.models.assets.some(a => a.filename === 'shared.safetensors')).toBe(false);
+    await f.locations.verifyExternalModels([reused.id]);
+    await fs.link(path.join(f.elsewhere, 'reused.safetensors'), path.join(f.root, 'second-name.safetensors'));
+    await f.models.refresh();
+    expect(f.models.assets.find(a => a.id === reused.id)?.status).toBe('missing');
+    await expect(f.locations.verifyExternalModels([reused.id])).rejects.toThrow('disconnected, missing, or changed');
+    await expect(f.locations.backendRoots()).resolves.toHaveLength(1);
+  } finally {
+    await fs.rm(f.elsewhere, { recursive: true, force: true });
+  }
+});
+it('words the skipped-file message for one file and for many', () => {
+  const file = (filename: string) => ({ kind: 'checkpoint' as const, filename, folder: 'checkpoints' });
+  expect(skippedModelsMessage([])).toBeUndefined();
+  expect(skippedModelsMessage([file('a.safetensors')])).toBe(
+    'Skipped a model file shared with another folder: a.safetensors (checkpoints). Your other models still work. ' +
+      'To use it again, replace it with a separate copy and refresh Models.',
+  );
+  expect(skippedModelsMessage(['a', 'b', 'c', 'd'].map(file))).toContain(
+    'Skipped 4 model files shared with another folder: a (checkpoints), b (checkpoints), c (checkpoints) and 1 more.',
+  );
 });

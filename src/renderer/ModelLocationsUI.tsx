@@ -12,7 +12,11 @@ import {
   Unplug,
 } from 'lucide-react';
 import type { ModelAsset, ModelKind } from '../shared/types';
-import type { ModelLocationsActions, ModelLocationsSnapshot } from '../shared/model-locations';
+import {
+  skippedModelsMessage,
+  type ModelLocationsActions,
+  type ModelLocationsSnapshot,
+} from '../shared/model-locations';
 import { bytes, Modal, Notice } from './ui';
 import { actionErrorMessage } from '../shared/action-error';
 import './model-locations.css';
@@ -84,6 +88,7 @@ export function ModelLocationsUI({ snapshot, models, actions, onChange }: ModelL
     closing || pending || snapshot.changeBlockedReason || snapshot.recoveryRequired || snapshot.error,
   );
   const rootChangeBlocked = Boolean(closing || pending || snapshot.changeBlockedReason || snapshot.recoveryRequired);
+  const skippedModels = skippedModelsMessage(snapshot.skippedFiles, 10);
   const pageSize = 20;
   const visiblePage = Math.min(page, Math.max(0, Math.ceil(items.length / pageSize) - 1));
   const close = () => {
@@ -175,6 +180,7 @@ export function ModelLocationsUI({ snapshot, models, actions, onChange }: ModelL
             </Notice>
             {snapshot.changeBlockedReason && <Notice>{snapshot.changeBlockedReason}</Notice>}
             {snapshot.error && <Notice error>{snapshot.error}</Notice>}
+            {skippedModels && <Notice error>{skippedModels}</Notice>}
             {error && <Notice error>{error}</Notice>}
             {success && (
               <p className="model-locations-success" role="status">

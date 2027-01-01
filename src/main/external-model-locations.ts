@@ -9,6 +9,7 @@ import type {
   ExternalModelFile,
   ExternalModelRoot,
   ModelLocationBinding,
+  SkippedModelFile,
 } from '../shared/model-locations';
 import type { StudioStore } from './store';
 import { hashFile, inspectSafeTensors } from './models';
@@ -67,6 +68,8 @@ interface Entry {
   filename: string;
   absolute: string;
   stat: fs.BigIntStats;
+  /** Another name on disk shares these bytes, so another app could change them. Never offered as a model. */
+  linked: boolean;
 }
 interface Verified {
   sha256: string;
@@ -86,6 +89,7 @@ export class ExternalModelRegistry {
   private errors = new Map<string, string>();
   private cache = new Map<string, Verified>();
   private scanError?: string;
+  private skippedFiles: SkippedModelFile[] = [];
   constructor(
     private paths: AppPaths,
     private store: StudioStore,
@@ -112,6 +116,10 @@ export class ExternalModelRegistry {
         error: `The reusable model directory registry could not be read. Stored data and original files are preserved. ${this.message(error)}`,
       };
     }
+  }
+  /** Linked files the last complete scan left out. */
+  skipped(): readonly SkippedModelFile[] {
+    return this.skippedFiles;
   }
   async register(kind: ModelKind, absolutePathFromMainDialog: string) {
     kindSchema.parse(kind);
@@ -219,7 +227,7 @@ export class ExternalModelRegistry {
         throw new Error('A selected read-only model was replaced by a link or non-file.');
       // Same size, times and file id as when it was last hashed means the same bytes: re-hashing a
       // multi-gigabyte checkpoint on every Generate added seconds. Studio models work the same way.
-      const verified = await this.verify({ absolute, filename: asset.filename, stat });
+      const verified = await this.verify({ absolute, filename: asset.filename, stat, linked: false });
       if (verified.sha256 !== asset.sha256)
         throw new Error(
           `The selected read-only model ${asset.filename} changed bytes. Its saved model hash was kept; choose the intended version before generating.`,
@@ -277,6 +285,7 @@ export class ExternalModelRegistry {
   private async inventory(index: Index, registering = false): Promise<ExternalModelFile[]> {
     this.errors.clear();
     const reserved = new Map<string, string>();
+    const skipped: SkippedModelFile[] = [];
     const checkPrivateNames =
       index.roots.some(root => root.active) || fs.existsSync(path.join(this.paths.models, 'qwen-edit-loras'));
     // Every actual private name participates, including the dedicated Qwen LoRA root.
@@ -299,7 +308,9 @@ export class ExternalModelRegistry {
           throw new Error(
             `Model filename collision: ${entry.filename} appears in both ${reserved.get(k)} and private ${relative}. Keep model filenames unique before starting the engine.`,
           );
+        // A linked file keeps its name reserved: the engine still sees it in this folder.
         reserved.set(k, `private ${relative}`);
+        if (entry.linked) skipped.push({ kind, filename: entry.filename, folder: relative });
       }
     }
     for (const binding of this.privateBindings())
@@ -332,6 +343,10 @@ export class ExternalModelRegistry {
               `Model filename collision: ${entry.filename} appears in ${root.label} and ${reserved.get(k)}. Disconnect a reusable directory or rename the conflicting external file yourself; Latent will not choose one silently.`,
             );
           reserved.set(k, root.label);
+          if (entry.linked) {
+            skipped.push({ kind: root.kind, filename: entry.filename, folder: root.label });
+            continue;
+          }
           present.add(key(entry.filename));
           const verified = await this.verify(entry);
           let binding = root.files.find(file => key(file.filename) === key(entry.filename));
@@ -370,6 +385,7 @@ export class ExternalModelRegistry {
         throw new Error(message);
       }
     }
+    this.skippedFiles = skipped;
     return result;
   }
   private asset(root: Root, file: Root['files'][number], status: 'ready' | 'missing'): ExternalModelFile {
@@ -436,12 +452,9 @@ export class ExternalModelRegistry {
           continue;
         }
         if (!entry.name.toLowerCase().endsWith('.safetensors')) continue;
-        if (!stat.isFile() || stat.nlink !== 1n)
-          throw new Error(
-            'Reusable models must be independent regular safetensors files; linked files are not supported.',
-          );
+        if (!stat.isFile()) throw new Error(`${entry.name} is not a regular model file.`);
         const filename = relativeSchema.parse(path.relative(canonicalRoot, absolute).replaceAll('\\', '/'));
-        result.push({ filename, absolute, stat });
+        result.push({ filename, absolute, stat, linked: stat.nlink !== 1n });
         if (result.length > 10000) throw new Error('A model root may contain at most 10,000 safetensors files.');
       }
     };

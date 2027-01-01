@@ -136,6 +136,7 @@ import { FaceDetailerEditor } from './FaceDetailerEditor';
 import './qwen-editor.css';
 import './video-studio.css';
 import { actionErrorMessage } from '../shared/action-error';
+import { skippedModelsMessage } from '../shared/model-locations';
 import type { CollectionActions, CollectionSnapshot } from '../shared/collections-types';
 import { invalidateDynamicPromptFreeze, restoreDynamicPromptRecipe } from '../shared/dynamic-prompt-recipe';
 import { acceptHardwareProfileApplication } from '../shared/hardware-profile-application';
@@ -399,6 +400,11 @@ export default function App() {
   useEffect(() => {
     if (libraryHistory) noteHistory(libraryHistory);
   }, [libraryHistory, noteHistory]);
+  // Said once per set of files, also when one turns up later; the Models page keeps showing it.
+  const skippedModels = skippedModelsMessage(snapshot?.modelLocations?.skippedFiles);
+  useEffect(() => {
+    if (skippedModels) setNotice({ text: skippedModels, error: true });
+  }, [skippedModels]);
   const connect = useCallback(async () => {
     setBootError('');
     if (!window.latent) {

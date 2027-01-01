@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import sharp from 'sharp';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ThumbnailCache, thumbnailSource } from '../src/main/thumbnails';
+import { ThumbnailCache, fetchPreview, thumbnailSource } from '../src/main/thumbnails';
 
 const folders: string[] = [];
 afterEach(async () => {
@@ -51,4 +51,47 @@ it('does not keep refetching a preview that failed', async () => {
   await expect(cache.get(source)).rejects.toThrow();
   await expect(cache.get(source)).rejects.toThrow();
   expect(fetchRemote).toHaveBeenCalledTimes(1);
+});
+
+it('follows a preview redirect by hand and refuses one that leads to the local network', async () => {
+  const redirect = (location: string) => new Response(null, { status: 301, headers: { location } });
+  const start = 'https://image.civitai.com/x/width=450/1.jpeg';
+  const seen: string[] = [];
+  const request = vi.fn(async (url: any, init?: RequestInit) => {
+    seen.push(String(url));
+    expect(init?.redirect).toBe('manual');
+    return String(url) === start ? redirect('https://blobs.example.com/1.jpg') : new Response('picture');
+  });
+  expect(await (await fetchPreview(start, request)).text()).toBe('picture');
+  expect(seen).toEqual([start, 'https://blobs.example.com/1.jpg']);
+  const local = vi.fn(async () => redirect('https://192.168.1.2/secret.png'));
+  await expect(fetchPreview(start, local)).rejects.toThrow('refused');
+  expect(local).toHaveBeenCalledTimes(1);
+  await expect(
+    fetchPreview(
+      start,
+      vi.fn(async () => redirect(start)),
+    ),
+  ).rejects.toThrow('Too many redirects');
+});
+
+it('asks Civitai for its small version, and for the full picture only when there is none', async () => {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'latent-thumbs-'));
+  folders.push(folder);
+  const picture = await sharp({ create: { width: 900, height: 1200, channels: 3, background: '#808080' } })
+    .png()
+    .toBuffer();
+  const answer = () => new Response(new Uint8Array(picture), { headers: { 'content-type': 'image/png' } });
+  const fetchRemote = vi.fn(async (url: string) =>
+    url.includes('/gone/width=450/') ? new Response('nope', { status: 404 }) : answer(),
+  );
+  const cache = new ThumbnailCache(folder, { outputPath: async () => '', fetchRemote });
+  await cache.get({ kind: 'civitai', url: 'https://image.civitai.com/a/original=true/1.jpeg' });
+  expect(fetchRemote.mock.calls.map(call => call[0])).toEqual(['https://image.civitai.com/a/width=450/1.jpeg']);
+  fetchRemote.mockClear();
+  await cache.get({ kind: 'civitai', url: 'https://image.civitai.com/gone/original=true/1.jpeg' });
+  expect(fetchRemote.mock.calls.map(call => call[0])).toEqual([
+    'https://image.civitai.com/gone/width=450/1.jpeg',
+    'https://image.civitai.com/gone/original=true/1.jpeg',
+  ]);
 });

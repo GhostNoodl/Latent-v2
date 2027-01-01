@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import sharp from 'sharp';
+import { isNonPublicHost } from './network-hosts';
 
 /** Long side of a stored thumbnail. Picker cards and Library tiles show them at ~200 px, so this stays sharp on 2× screens. */
 export const THUMBNAIL_SIZE = 384;
@@ -9,12 +10,37 @@ const MEMORY_ENTRIES = 400;
 const MAX_SOURCE_BYTES = 40 * 1024 * 1024;
 /** A source that failed is not retried for a while, so a broken preview doesn't refetch on every render. */
 const FAILURE_PAUSE_MS = 10 * 60 * 1000;
+const PREVIEW_TIMEOUT_MS = 30_000;
 const CIVITAI_IMAGE = /^https:\/\/(image|imagecache)\.civitai\.com\//;
 
 export type ThumbnailSource = { kind: 'output'; id: string } | { kind: 'civitai'; url: string };
 
 export function isCivitaiImageUrl(url: string) {
   return CIVITAI_IMAGE.test(url);
+}
+
+/**
+ * Follows at most three redirects by hand so a preview link can't be bounced to the user's own network.
+ * Uses Node's fetch: Electron's net.fetch throws on `redirect: 'manual'`, and every Civitai preview redirects.
+ */
+export async function fetchPreview(url: string, request: typeof fetch = fetch): Promise<Response> {
+  const signal = AbortSignal.timeout(PREVIEW_TIMEOUT_MS);
+  let current = url;
+  for (let hop = 0; hop < 4; hop++) {
+    const target = new URL(current);
+    if (target.protocol !== 'https:' || isNonPublicHost(target.hostname)) throw new Error('Preview link refused.');
+    const response = await request(current, { redirect: 'manual', credentials: 'omit', signal });
+    const next = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
+    if (!next) return response;
+    await response.body?.cancel();
+    current = new URL(next, current).toString();
+  }
+  throw new Error('Too many redirects for this preview.');
+}
+
+/** Civitai's own small version of a full-size preview: about 0.1 MB instead of up to 5 MB. */
+function smallPreview(url: string) {
+  return url.replace('/original=true/', '/width=450/');
 }
 
 /** Parses `latent-asset://thumb/<kind>/<value>` paths; anything else is refused. */
@@ -123,7 +149,12 @@ export class ThumbnailCache {
     if (this.remoteSlots > 0) this.remoteSlots--;
     else await new Promise<void>(resolve => this.remoteQueue.push(resolve));
     try {
-      const response = await this.options.fetchRemote(url);
+      const small = smallPreview(url);
+      let response = await this.options.fetchRemote(small);
+      if (!response.ok && small !== url) {
+        await response.body?.cancel();
+        response = await this.options.fetchRemote(url);
+      }
       if (!response.ok) throw new Error(`Preview download failed (${response.status})`);
       const type = response.headers.get('content-type') ?? '';
       if (type && !type.startsWith('image/') && type !== 'application/octet-stream')

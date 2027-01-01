@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Boxes, ExternalLink, FileInput, Pencil, RefreshCw, Save, Search, Trash2, X } from 'lucide-react';
 import type { ActionSnapshot, AppSnapshot, ModelAsset, ModelKind } from '../shared/types';
 import type { CollectionActions, CollectionSnapshot } from '../shared/collections-types';
+import { skippedModelsMessage } from '../shared/model-locations';
 import { Busy, ConfirmDialog, Field, Modal, Notice, bytes, type RunAction } from './ui';
 import { ModelLocationsUI } from './ModelLocationsUI';
 import { CollectionMembershipButton } from './Collections';
@@ -211,6 +212,7 @@ export function Models({
     }
   }
 
+  const skippedModels = skippedModelsMessage(snapshot.modelLocations?.skippedFiles, 10);
   return (
     <div className="page-content models-content">
       <div className="models-toolbar">
@@ -277,6 +279,7 @@ export function Models({
         />
       </label>
 
+      {skippedModels && <Notice error>{skippedModels}</Notice>}
       {folderError && <Notice error>{folderError}</Notice>}
       <div className="model-folder-layout">
         {collections && collectionActions && onCollectionChange && (
